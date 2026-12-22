@@ -1,0 +1,29 @@
+.fa-wrap,.fa-form{display:grid;gap:16px;min-width:0;color:#18344b}
+.fa-card,.fa-form fieldset{background:white;border:1px solid #e0e8ef;border-radius:14px;min-width:0}
+.fa-wrap .fa-tabs,.fa-bar,.fa-who,.fa-bottom{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fa-bar,.fa-who{justify-content:space-between;padding:18px}
+.fa-bottom{justify-content:flex-end}
+.fa-wrap .fa-tabs button{border:1px solid #dde6ec;background:#fff;padding:8px 16px;border-radius:9px;font-size:14px}
+.fa-wrap .fa-tabs button[aria-pressed=true],.fa-wrap button.primary,.fa-bottom button.primary{background:#087e86;border-color:#087e86;color:white}
+.fa-wrap .text-button{color:#087e86}
+.fa-form{font-size:14px;accent-color:#087e86;--accent:#087e86}
+.fa-form label{display:inline-flex;align-items:center;gap:6px;min-height:34px;margin-right:16px}
+.fa-form legend{font-weight:600;padding:0 6px}
+.fa-form fieldset{padding:8px 14px}
+.fa-form .fa-fields label{display:grid;margin:5px 0}
+.fa-form input[type=checkbox],.fa-form input[type=radio]{width:16px;height:16px;min-height:0;margin:0}
+.fa-who{padding:10px 14px;background:#f1f7f8;border-radius:9px}
+.fa-wrap input,.fa-wrap select,.fa-fields input{border-radius:8px;border:1px solid #dbe4eb;background:white;padding:8px 12px;box-sizing:border-box}
+.fa-wrap small,.fa-form small{font-size:12px;color:#607486;display:block}
+.fa-table{overflow:auto;max-width:100%;border-radius:12px}
+.fa-table table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+.fa-table th,.fa-table td{padding:12px 18px;text-align:left;border:0;border-bottom:1px solid #e9eef2;background:white;vertical-align:middle}
+.fa-table td:last-child{white-space:normal;max-width:500px;overflow-wrap:anywhere}
+.fa-form .fa-table td,.fa-form .fa-table th{text-align:center;padding:6px 10px;font-size:13px}
+.fa-form .fa-table td:first-child,.fa-form .fa-table th:first-child{text-align:left}
+.fa-table th{background:#f5f8fa;color:#627387;font-size:13px}
+.fa-ok,.fa-off{display:inline-block;background:#e4f5ed;color:#0a775b;padding:3px 9px;border-radius:6px;font-size:12px}
+.fa-off{background:#eef2f6;color:#657586}
+.fa-electric{padding:26px;max-width:620px}
+.fa-electric p{line-height:1.8;color:#5a6e81;margin:14px 0 22px}
+.fa-electric select{margin:0 8px 8px 0}

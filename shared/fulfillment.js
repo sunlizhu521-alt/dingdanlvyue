@@ -1,0 +1,23 @@
+// The funds ledger provides the identity only. These data scopes never grant finance access.
+export const FULFILLMENT_PATH = '/zijintaizhang/dingdanlvyue';
+export const SCENES = { stock: '常规备货', electric: '电控生产部', b2b: '2B 订单', parts: '仓库与品牌市场部配件' };
+const procurement = ['stock', 'electric', 'b2b'];
+export const SLOTS = [
+  ['orders', '采购订单', procurement],
+  ['receipts', '收料通知单', procurement],
+  ['inbound', '采购入库单', procurement],
+  ['stock', '订单履约总表', ['stock']],
+  ['electric', '电控生产部进度表', ['electric']],
+  ['b2b', '2B 订单进度表', ['b2b']],
+  ['parts', '配件需求总表', ['parts']],
+  ['assignments', '2B 订单跟单分工表', ['b2b']],
+  ['category', '商品分类'], ['buyers', '采购分工'], ['warehouses', '仓库名称'],
+  ['locations', '仓库与物料对照表'], ['lingxing', '领星SKU和物料编码对照'],
+  ['warehouseMap', '领星&金蝶仓库对照'], ['domestic', '国内商品资料'],
+  ['reserve', '备用'], ['reserve3', '备用3'],
+].map(([id, label, scenes]) => ({ id, label, scenes: scenes || Object.keys(SCENES), dimension: !scenes }));
+export const FILE_ACTIONS = { upload: '上传替换', download: '下载原件', restore: '版本恢复', sync: '一键同步' };
+export const ROLES = { admin: '超级管理员', manager: '负责人', staff: '跟单人员' };
+export function canManageFile(person, slot) {
+  return person.role === 'admin' || (person.role === 'manager' && slot.scenes.every(scene => person.scenes.includes(scene)));
+}
