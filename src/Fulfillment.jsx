@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ROLES, SCENES } from '../shared/fulfillment.js';
+import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
 import FulfillmentFiles from './FulfillmentFiles.jsx';
@@ -45,8 +46,8 @@ const num = n => Number.isFinite(n) ? n.toLocaleString('zh-CN', { maximumFractio
 const qty = (n, unit) => Number.isFinite(n) ? num(n) + (unit ? ' ' + unit : '') : '—';
 const pct = (n, total) => total > 0 && Number.isFinite(n) ? num(Math.round(n / total * 1000) / 10) + '%' : '暂无数据';
 const field = value => value === '' || value == null ? '—' : value;
-const searchMatch = (r, query) => !query || [r.po, r.code, r.name, r.projectId, r.projectName, r.supplier, r.department, r.owner, r.sku]
-  .some(x => x && String(x).toLowerCase().includes(query.toLowerCase()));
+const searchMatch = (r, q) => matchesFilters(r, { q });
+const followUpName = r => r.owner || (r.isPartsOA && r.sourceOwner) || '待分配';
 const projectText = p => [p.projectName, p.projectId].filter(Boolean).join(' · ') || '项目待核对';
 const pending = r => !r.ambiguous && ['stock', 'b2b'].includes(r.scene);
 const visibleTask = t => t.tags.length > 0;
@@ -174,12 +175,17 @@ function Rates({ metrics, scene }) {
   </div>;
 }
 
+function partsStatuses(rows) {
+  const oa = rows.some(r => r.isPartsOA);
+  return ['已完成', ...(oa ? ['待安排'] : []), ...(!oa || rows.some(r => r.status === '进行中') ? ['进行中'] : []), '待核对'];
+}
+
 function Breakdown({ scene, projects, parts }) {
   const byProject = scene === 'b2b';
   const list = byProject ? projects : parts;
-  const labels = byProject ? ['采购完成', '采购进行中', '已结案，未收齐'] : ['已完成', '进行中', '待核对'];
+  const labels = byProject ? ['采购完成', '采购进行中', '已结案，未收齐'] : partsStatuses(parts);
   const counts = labels.map(s => list.filter(r => r.status === s).length);
-  const colors = ['#149c99', '#4c84c9', '#e69d40'];
+  const colors = ['#149c99', '#4c84c9', ...(labels.length > 3 ? ['#8064b0'] : []), '#e69d40'];
   const segments = [];
   let start = 0;
   counts.forEach((n, i) => {
@@ -231,9 +237,9 @@ function Board({ data, navigate }) {
   </div>;
 }
 
-function Search({ value, onChange }) {
+function Search({ value, onChange, placeholder = '单号、物料、供应商、项目' }) {
   return <label className="ff-search"><Icon name="search" size={17}/>
-    <input type="search" value={value} placeholder="单号、物料、供应商、项目" aria-label="搜索订单或需求"
+    <input type="search" value={value} placeholder={placeholder} aria-label="搜索订单或需求"
       onChange={e => onChange(e.target.value)} maxLength={120}/>
   </label>;
 }
@@ -265,19 +271,42 @@ function Outcome({ date, result, pending }) {
   return <>{date || pending}{result != null && <span className={'ff-result ff-' + (result ? 'teal' : 'red')}>{result ? '按期' : '逾期'}</span>}</>;
 }
 
+function PartsOAFields({ row: r }) {
+  const packaging = [['大包数量', r.packQty], ['单箱长', r.boxLength], ['单箱宽', r.boxWidth], ['单箱高', r.boxHeight], ['重量', r.weight]];
+  return <>
+    <Fields pairs={[
+      ['中文名称', r.name], ['物料编码', r.code], ['系统 SKU', r.sku],
+      ['需求部门', r.department], ['需求提出人', r.applicant], ['入库仓', r.warehouse],
+      ['备货数量', qty(r.qty, r.unit)], ['希望发货时间', r.due], ['备注', r.note],
+    ]}/>
+    <h3>采购安排</h3>
+    <Fields pairs={[
+      ['采购跟单员', (r.sourceOwner ?? r.owner) || '未填写'], ['系统跟单人', r.owner || (r.sourceOwner ? '账号未匹配' : '待分配')], ['供应商', r.supplier],
+      ['供应商标准交期（天数）', r.leadDays], ['预估交付时间', r.expected], ['采购订单号', r.purchaseRef === '/' ? '无需创建' : r.purchaseRef],
+      ['是否安排', r.arrangement || '未填写'], ['履约状态', <Status value={r.status}/>], ['来源工作表', r.sourceSheet],
+      ...(r.sourceStatus && r.arrangement == null ? [['原表完成状态', r.sourceStatus]] : []),
+    ]}/>
+    {packaging.some(([, value]) => value != null && value !== '') && <>
+      <h3>包装信息</h3>
+      <Fields pairs={packaging}/>
+    </>}
+  </>;
+}
+
 function RowDetail({ row, onClose }) {
   const r = row;
   const parts = r.scene === 'parts';
   const amount = n => qty(n, r.unit);
-  return <Modal title={[pages[r.scene], r.po, r.line && '第 ' + r.line + ' 行'].filter(Boolean).join(' · ')} wide onClose={onClose}>
+  const line = r.isPartsOA && r.sourceRow ? '原表第 ' + r.sourceRow + ' 行' : r.line && '第 ' + r.line + ' 行';
+  return <Modal title={[pages[r.scene], r.po, line].filter(Boolean).join(' · ')} wide onClose={onClose}>
     <div className="ff-stack ff-detail">
       {(r.issue || r.projectPending) && <Notice type="warning">{r.issue || '该订单的项目归属待负责人确认。'}</Notice>}
-      <Fields pairs={[
+      {r.isPartsOA ? <PartsOAFields row={r}/> : <Fields pairs={[
         ['物料', [r.name, r.code].filter(Boolean).join(' · ')], ['跟单人', r.owner || '待分配'], ['需求部门', r.department],
         ...(r.scene === 'b2b' ? [['项目', projectText(r)]] : []),
         ...(parts ? [['申请人', r.applicant], ['需求数量', amount(r.qty)], ['要求交付日', r.due], ['表单状态', r.sourceStatus || r.status], ['备注', r.note]]
           : [['供应商', r.supplier], ['采购下单人', r.buyer], ['采购交期', r.due], ['采购组织', r.org], ['SKU', r.sku], ['品牌', r.brand]]),
-      ]}/>
+      ]}/>}
       {!parts && <>
         <h3>交付进度</h3>
         <Fields pairs={[
@@ -341,13 +370,15 @@ function Tasks({ data, location }) {
       <Paginated rows={shown} empty={tag || q || scene ? '当前筛选下暂无待办' : '暂无待跟进事项'}>{items => <div className="ff-task-list">
         {items.map(t => {
           const r = rows.get(t.key);
+          const type = r.isPartsOA && t.type === '配件跟进' && r.status === '待安排' ? '待安排' : t.type;
           return <button key={r.key + ':' + t.type} className="ff-task" onClick={() => setSelected(r.key)}>
             <span className="ff-task-labels">{t.tags.length ? t.tags.map(label => <TaskTag key={label} task={t} row={r} label={label}/>) :
               <span className="ff-tag ff-blue">待跟进</span>}</span>
             <span><strong>{r.po}</strong><small>{r.scene === 'b2b' ? projectText(r) : pages[r.scene]}</small></span>
-            <span><strong>{t.type} {t.qty != null && qty(t.qty, r.unit)}</strong><small>{[r.name || r.code,
+            <span><strong>{type} {t.qty != null && qty(t.qty, r.unit)}</strong><small>{[r.name || r.code,
               t.type === '待核对' ? r.issue || '核对源表' : t.type === '已收待入库' ? '向仓库核对入库进度' : r.supplier || r.department].filter(Boolean).join(' · ')}</small></span>
-            <span><strong>{r.due || '交期待核对'}</strong><small>{r.owner || '待分配'}</small></span>
+            <span><strong>{r.due || '交期待核对'}</strong>{r.isPartsOA && r.expected && <small>预估交付 {r.expected}</small>}
+              <small>{followUpName(r)}</small></span>
             <Icon name="next" size={16}/>
           </button>;
         })}
@@ -388,41 +419,82 @@ function PartsSummary({ rows }) {
     {departments.map(dept => {
       const items = rows.filter(r => r.department === dept);
       const done = items.filter(r => r.status === '已完成').length;
+      const oa = items.every(r => r.isPartsOA);
       return <section key={dept} className="ff-card">
-        <div className="ff-section"><h2>{dept || '部门待核对'}</h2><small>{num(items.length)} 条需求</small></div>
+        <div className="ff-section"><h2>{dept || '部门待核对'}</h2><small>
+          {oa && num(new Set(items.map(r => r.po)).size) + ' 份备货 OA · '}{num(items.length)} 条需求
+        </small></div>
         <div className="ff-dept">
-          <strong>{pct(done, items.length)}</strong>已完成 {done} 条
-          <span>进行中 {items.filter(r => r.status === '进行中').length}</span><span>待核对 {items.filter(r => r.status === '待核对').length}</span>
+          <strong>{pct(done, items.length)}</strong><span>已完成 {done} 条</span>
+          {partsStatuses(items).slice(1).map(label => <span key={label}>{label} {num(items.filter(r => r.status === label).length)}</span>)}
         </div>
       </section>;
     })}
   </div>;
 }
 
+function PartsFilters({ rows, filters, setFilters, personal }) {
+  const titles = { department: '全部需求部门', po: '全部备货 OA', sourceOwner: '全部采购跟单员', arrangement: '全部安排记录' };
+  const blanks = { department: '未填部门', po: '未填单号', sourceOwner: '未填跟单员', arrangement: '未填安排' };
+  return PARTS_FILTERS.map(key => {
+    if (personal && key === 'sourceOwner') return null;
+    const values = new Set(rows.map(r => r[key] || ''));
+    const options = [...values].map(v => [v || '__empty__', v || blanks[key]]);
+    return <Filter key={key} title={titles[key]} value={filters[key] || ''} options={options}
+      onChange={value => setFilters({ ...filters, [key]: value })}/>;
+  });
+}
+
+function PartsOATable({ items, onSelect }) {
+  return <div className="ff-table ff-parts-table"><table aria-label="配件需求明细">
+    <thead><tr>
+      <th>备货 OA</th><th>配件 / 系统 SKU</th><th>需求部门 / 提出人</th><th>备货数量</th>
+      <th>采购跟单员</th><th>希望发货时间</th><th>状态 / 安排</th>
+    </tr></thead>
+    <tbody>{items.map(r => <tr key={r.key}>
+      <td><button className="ff-link" onClick={() => onSelect(r.key)}
+        aria-label={'查看 ' + r.po + ' 原表第 ' + r.sourceRow + ' 行'}>{r.po}</button>
+        <small>原表第 {r.sourceRow} 行{r.duplicate && <span className="ff-tag ff-gold">疑似重复</span>}</small></td>
+      <td><strong>{field(r.name)}</strong><small>{r.code || '未填物料编码'}</small><small>{r.sku || '未填 SKU'}</small></td>
+      <td data-label="需求部门">{field(r.department)}<small>{r.applicant}</small></td>
+      <td data-label="备货数量">{qty(r.qty, r.unit)}</td>
+      <td data-label="采购跟单员">{(r.sourceOwner ?? r.owner) || '未填写'}{r.sourceOwner && !r.owner && <small>账号未匹配</small>}
+        <small>{r.supplier}</small></td>
+      <td data-label="希望发货">{field(r.due)}{r.expected && <small>预估交付 {r.expected}</small>}</td>
+      <td><Status value={r.status}/>{r.arrangement && <small>{r.arrangement}</small>}
+        {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}</td>
+    </tr>)}</tbody>
+  </table></div>;
+}
+
 function Business({ scene, data, navigate }) {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [ownerId, setOwnerId] = useState('');
+  const [partFilters, setPartFilters] = useState({});
   const [project, setProject] = useState(null);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const parts = scene === 'parts', b2b = scene === 'b2b';
   const rows = useMemo(() => data.rows.filter(r => r.scene === scene), [data.rows, scene]);
+  const oa = parts && rows.some(r => r.isPartsOA);
   const pendingProjects = b2b && new Set(rows.filter(r => r.projectPending).map(r => r.poKey)).size;
   const borrowed = useMemo(() => rows.flatMap(r => (r.borrowEvents || []).map(e => ({ row: r, ...e }))), [rows]);
   const detail = rows.find(r => r.key === selected);
-  const filtered = useMemo(() => rows.filter(r => (!project || (!r.projectPending &&
-    (project.projectId ? r.projectId === project.projectId : r.projectName === project.projectName))) &&
-    (!status || r.status === status) && (!ownerId || r.ownerId === ownerId) && searchMatch(r, q.trim())), [rows, status, ownerId, q, project]);
+  const filters = useMemo(() => ({
+    scene, q: q.trim(), status, ownerId, projectId: project?.projectId, projectName: project?.projectId ? '' : project?.projectName,
+    ...(oa && partFilters),
+  }), [scene, q, status, ownerId, project, oa, partFilters]);
+  const filtered = useMemo(() => rows.filter(r => matchesFilters(r, filters)), [rows, filters]);
   const owners = [...new Map(rows.filter(r => r.ownerId).map(r => [r.ownerId, r.owner]))];
   const states = [...new Set(rows.map(r => r.status))].map(s => [s, s]);
-  const reset = (target = null) => { setStatus(''); setQ(''); setOwnerId(''); setProject(target); setError(null); };
+  const reset = (target = null) => { setStatus(''); setQ(''); setOwnerId(''); setPartFilters({}); setProject(target); setError(null); };
   const exportRows = async () => {
     setBusy(true);
     setError(null);
     try {
-      const query = queryString({ scene, q: q.trim(), status, ownerId, projectId: project?.projectId, projectName: project?.projectId ? '' : project?.projectName });
+      const query = queryString(filters);
       await download('/fulfillment/export?' + query, pages[scene] + '明细_' + data.today + '_V1.xlsx');
     } catch (err) { setError(err); } finally { setBusy(false); }
   };
@@ -433,18 +505,24 @@ function Business({ scene, data, navigate }) {
     <section className="ff-card">
       <div className="ff-section">
         <h2>{project ? projectText(project) : parts ? '配件需求明细' : '采购订单明细'} <small>{num(filtered.length)} 行</small></h2>
+        {oa && <label className="ff-parts-duplicates">
+          <input type="checkbox" checked={partFilters.duplicate === '1'}
+            onChange={e => setPartFilters({ ...partFilters, duplicate: e.target.checked ? '1' : '' })}/>
+          仅看疑似重复（{num(rows.filter(r => r.duplicate).length)} 行）
+        </label>}
         <button className="ff-link" onClick={() => navigate('tasks', { scene })}>查看待办 <Icon name="arrow" size={16}/></button>
       </div>
       <div className="ff-toolbar">
-        <Search value={q} onChange={setQ}/>
+        <Search value={q} onChange={setQ} placeholder={oa ? '备货 OA、配件、SKU、仓库' : undefined}/>
+        {oa && <PartsFilters rows={rows} filters={partFilters} setFilters={setPartFilters} personal={data.viewer.role === 'staff'}/>}
         <Filter title="全部状态" options={states} value={status} onChange={setStatus}/>
-        {data.viewer.role !== 'staff' && <Filter title="全部跟单人" value={ownerId} onChange={setOwnerId} options={owners}/>}
+        {!oa && data.viewer.role !== 'staff' && <Filter title="全部跟单人" value={ownerId} onChange={setOwnerId} options={owners}/>}
         <button className="ff-link" onClick={() => reset()}>重置</button>
         {data.viewer.grants.export && <button className="primary" disabled={!filtered.length || busy} onClick={exportRows}>
           <Icon name="download" size={16}/>{busy ? '正在导出' : '导出明细'}</button>}
       </div>
       <ErrorNotice error={error}/>
-      <Paginated rows={filtered}>{items => <div className="ff-table"><table aria-label={pages[scene] + '明细'}>
+      <Paginated rows={filtered}>{items => oa ? <PartsOATable items={items} onSelect={setSelected}/> : <div className="ff-table"><table aria-label={pages[scene] + '明细'}>
         <thead><tr>
           <th>{parts ? '需求单号' : '采购订单'}</th><th>{parts ? '配件' : '物料'}</th><th>{parts ? '需求部门' : '供应商'}</th><th>跟单人</th>
           <th>{parts ? '要求交付日' : '采购交期'}</th><th>{parts ? '需求数量' : '订购数量'}</th>

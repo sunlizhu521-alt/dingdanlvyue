@@ -5,8 +5,83 @@ import { appFixture, ADMIN_PASSWORD, USER_PASSWORD, CHANGED_PASSWORD, assertTabl
 import { seedDemo } from '../scripts/fulfillment-samples.js';
 import { fulfillmentExport } from '../server/fulfillment-export.js';
 import { excel } from './fulfillment-fixtures.js';
+import { parseFulfillment } from '../server/fulfillment-parse.js';
+import { buildFulfillment, viewFulfillment } from '../server/fulfillment-engine.js';
 
 const today = () => '2026-12-22';
+const partsColumns = ['需求部门','需求提出人','入库仓','备货OA','物料编码（数字）-必填','系统SKU-必填','中文名称',
+  '希望发货时间','备货数量','备注','采购跟单员','供应商','供应商标准交期（天数）','预估交付时间','是否安排',
+  '大包数量','长（单箱规格）','宽（单箱规格）','高（单箱规格）','重量','采购订单号不需要创建用/'];
+const part = ['仓储','申请甲','一号仓','OA01','0003','SK-01','配件甲',new Date('2026-12-29'),7,'备注','林悦','供应甲',
+  0,new Date('2026-12-30'),'',2,10,12,8,0.625,'/'];
+const oaFile = (...rows) => excel(['仓储-品牌市场',['配件需求汇总'],partsColumns,...rows]);
+
+test('备货 OA 只以是否安排判定完成，保留缺码行、原始 SKU 和包装数值，按希望发货日提醒', async () => {
+  const {rows} = await parseFulfillment('parts', await oaFile(
+    part, part.with(14,'是11.2'), part.with(14,'已安排'), part.with(14,'是否需要安排'),
+    part.with(7,'2026-12-21').with(13,null).with(14,'否'), part.with(7,null).with(8,0).with(4,null).with(5,null),
+    part.with(7,'2026-12-30').with(13,'2026-12-30'), part.with(7,'2026-02-30').with(8,-1)
+  ));
+  const all = buildFulfillment({files:{parts:rows,category:[{code:'0003',sku:'OTHER'}]},today:today()});
+  assert.equal(new Set(all.map(r=>r.key)).size,8);
+  const r = all[0];
+  assert.deepEqual([r.sourceRow,r.po,r.code,r.sku,r.due,r.expected,r.qty,r.leadDays,r.weight,r.purchaseRef],
+    [3,'OA01','0003','SK-01','2026-12-29','2026-12-30',7,0,0.625,'/']);
+  assert.deepEqual(all.slice(0,5).map(x=>x.status),['待安排','已完成','已完成','待核对','待安排']);
+  assert.equal(all[1].sourceStatus,'是11.2');
+  assert.deepEqual([all[5].qty,all[7].qty,all[7].due],[0,null,'']);
+  assert.match(all[5].issue,/物料编码/);
+  const {tasks} = viewFulfillment(all,{role:'manager',scenes:['parts']},today());
+  const tags = i => tasks.find(t=>t.key===all[i].key && t.type==='配件跟进')?.tags;
+  assert.deepEqual([0,1,2,3,4,5,6,7].map(tags),[['7天内到期','预计延期'],undefined,undefined,undefined,['已逾期'],[],[],[]]);
+  await assert.rejects(parseFulfillment('parts',await excel(['无状态',['备货OA','需求部门','采购跟单员'],['A','仓储','甲']])),/是否安排/);
+  await assert.rejects(parseFulfillment('parts',await excel(['原模板',['需求单号','需求部门','跟单人','是否安排'],['A','仓储','甲','是']])),/完成状态/);
+});
+
+test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按跟单员隔离权限及导出', async t=>{
+  const {f,get,post,admin,board,login} = await fixture(t);
+  const form = new FormData();
+  const raw = await oaFile(part,part,part.with(8,8).with(10,'徐宁').with(14,'是11.2'),
+    part.with(10,null).with(3,'OA02'),part.with(10,'未授权人员').with(4,null));
+  form.append('file',new Blob([raw]),'配件需求_V2.xlsx');
+  const preview = await f.request('/fulfillment/files/parts/preview',{session:admin,method:'POST',form});
+  assert.equal(preview.status,200,preview.data?.error);
+  assert.deepEqual(preview.data.impact.parts,{documents:2,done:1,waiting:4,check:0,duplicate:2,blankOwner:1,unmatched:1});
+  assert.equal(preview.data.impact.added,5);
+  assert.equal((await board(admin)).rows.some(r=>r.isPartsOA),false);
+  const applied = await post('files/parts/apply',admin,{token:preview.data.token});
+  assert.equal(applied.status,200);
+  assert.deepEqual((await get('files/parts/'+applied.data.versionId+'/download',admin)).bytes,raw);
+  await f.restart();
+  const manager=await login('admin'), lin=await login('lin');
+  const parts = async session => (await board(session)).rows.filter(r=>r.scene==='parts');
+  const rows = await parts(manager);
+  assert.deepEqual(rows.map(r=>r.sourceRow),[3,4,5,6,7]);
+  assert.equal(new Set(rows.map(r=>r.key)).size,5);
+  assert.deepEqual(rows.filter(r=>r.duplicate).map(r=>r.sourceRow),[3,4]);
+  assert.deepEqual((await parts(lin)).map(r=>r.sourceRow),[3,4]);
+  assert.deepEqual((await parts(await login('xu'))).map(r=>r.sourceRow),[5]);
+  assert.equal((await parts(await login('manager'))).length,0);
+  assert.equal((await get('export?scene=parts&po=OA02',lin)).status,422);
+  const params = new URLSearchParams({scene:'parts',department:'仓储',po:'OA01',sourceOwner:'林悦',
+    arrangement:'__empty__',status:'待安排',q:'一号仓',duplicate:'1'});
+  const exported = await get('export?'+params,manager);
+  assert.equal(exported.status,200,exported.data?.error);
+  const book = await new ExcelJS.Workbook().xlsx.load(exported.bytes);
+  const sheet = book.worksheets[0];
+  assertTableBorders(book);
+  assert.equal(sheet.rowCount,3);
+  assert.ok(sheet.autoFilter);
+  assert.equal(sheet.getTables().length,0);
+  assert.equal(sheet.getCell('E2').value,'0003');
+  assert.equal(sheet.getCell('H2').numFmt,'yyyy-mm-dd');
+  assert.equal(sheet.getCell('H2').value.toISOString().slice(0,10),'2026-12-29');
+  assert.equal(sheet.getCell('I2').numFmt,'0.00');
+  assert.equal(sheet.getCell('O2').value,null);
+  assert.equal(sheet.getCell('T2').value,0.625);
+  assert.equal(sheet.getCell('U2').value,'/');
+  assert.equal(sheet.getCell('A4').border,undefined);
+});
 async function fixture(t) {
   const f = await appFixture(t, { fulfillmentOptions:{adminUserId:'demo-admin',today} });
   await seedDemo(f.db,USER_PASSWORD,today());

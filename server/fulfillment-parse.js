@@ -92,10 +92,15 @@ const fields = {
   stock: { ...progress, owner }, electric: progress, b2b: progress,
   assignments: { org: purchase.org, po: purchase.po, owner },
   parts: {
-    ...purchase, po: '需求单号|需求单编号|需求编号|OA流程号|OA流程编号|流程编号|流程号|申请单号|表单编号|单据编号',
-    qty: '需求数量|申请数量|数量', department: '申请部门|需求部门|部门|部门名称',
-    applicant: '申请人|需求人', due: '要求交付日期|需求日期|要求到货日期|交付日期|交期',
-    status: '完成状态|履约状态|处理状态|是否完成|状态', owner, note,
+    ...purchase, po: '备货OA|需求单号|需求单编号|需求编号|OA流程号|OA流程编号|流程编号|流程号|申请单号|表单编号|单据编号',
+    qty: '备货数量|需求数量|申请数量|数量', department: '申请部门|需求部门|部门|部门名称',
+    applicant: '需求提出人|申请人|需求人', due: '希望发货时间|要求交付日期|需求日期|要求到货日期|交付日期|交期',
+    status: '完成状态|履约状态|处理状态|是否完成|状态', owner: '采购跟单员|' + owner, note,
+    code: '物料编码（数字）-必填|' + purchase.code, sku: '系统SKU-必填|系统SKU|SKU',
+    name: '中文名称|' + purchase.name, warehouse: '入库仓', supplier: '供应商|供应商名称',
+    leadDays: '供应商标准交期（天数）', expected: '预估交付时间|预计交付日期', arrangement: '是否安排',
+    packQty: '大包数量', boxLength: '长（单箱规格）', boxWidth: '宽（单箱规格）', boxHeight: '高（单箱规格）',
+    weight: '重量', purchaseRef: '采购订单号不需要创建用/|采购订单号',
   },
   borrow: { ...purchase, qty: '借调数量|借调量|数量', owner, note },
 };
@@ -163,12 +168,14 @@ function detect(sheet, slot) {
       }
     }
     const key = dimensionKeys[slot];
+    const isPartsOA = slot === 'parts' && columns.get('po')?.label === label('备货OA');
+    const needs = isPartsOA ? ['po', 'department', 'owner', 'status/arrangement'] : required[slot];
     const missing = isDim
       ? (key && !header.some(h => aliases(key).includes(h.label)) ? [key.split('|')[0]] : [])
-      : required[slot].filter(group => !group.split('/').some(k => columns.has(k)))
+      : needs.filter(group => !group.split('/').some(k => columns.has(k)))
         .map(group => group.split('/').map(k => map[k].split('|')[0]).join('或'));
     const score = columns.size - 100 * missing.length;
-    if (!best || score > best.score) best = { sheet, slot, headerRow: i, columns, duplicates, missing, score };
+    if (!best || score > best.score) best = { sheet, slot, headerRow: i, columns, duplicates, missing, score, isPartsOA };
     if (isDim && !missing.length) break;
   }
   return best;
@@ -185,7 +192,7 @@ function rowOf(info, row, date1904, warn) {
       if (!date && (text(raw) || key === 'date' || (slot === 'orders' && key === 'due'))) warn(hint(key) + '缺失或格式错误');
       return [key, date];
     }
-    if (['qty', 'shipped', 'unprepared', 'prepared', 'producing', 'finished'].includes(key)) {
+    if (['qty', 'shipped', 'unprepared', 'prepared', 'producing', 'finished', 'leadDays', 'packQty', 'boxLength', 'boxWidth', 'boxHeight', 'weight'].includes(key)) {
       const n = readNumber(raw);
       if (n == null && (text(raw) || key === 'qty')) warn(hint(key) + '缺失或无效');
       return [key, n];
@@ -204,7 +211,12 @@ function rowOf(info, row, date1904, warn) {
   const stage = { unprepared: '未备料', prepared: '已备料', producing: '生产中', finished: '已完工' };
   const details = Object.entries(stage).filter(([key]) => item[key] != null).map(([key, name]) => name + ' ' + item[key]);
   if (details.length) item.production = [item.production, ...details].filter(Boolean).join(' · ');
-  if (slot === 'parts' && !item.status) warn('需求完成状态为空');
+  if (info.isPartsOA) {
+    item.isPartsOA = true;
+    if (!item.code) warn('物料编码为空，保留原需求行');
+    if (!item.sku) warn('系统 SKU 为空');
+  }
+  if (slot === 'parts' && !(info.isPartsOA && columns.has('arrangement')) && !item.status) warn('需求完成状态为空');
   return item;
 }
 

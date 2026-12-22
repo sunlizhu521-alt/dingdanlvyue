@@ -12,6 +12,7 @@ const impacts = { added: '新增', removed: '移出', transferred: '转交', una
 
 function Preview({ data, submit, busy }) {
   const { previous, sheets, slot, impact, count } = data;
+  const oa = impact?.parts;
   return <>
     <div className="fff-meta">{data.filename}<br/>读取工作表　{sheets.join('、')}</div>
     <div className="fff-comparison">
@@ -23,12 +24,19 @@ function Preview({ data, submit, busy }) {
       <div>{data.missing.join('、')}{data.missingCount > data.missing.length && '…'}</div>
     </Notice>}
     {impact && <div className="fff-counts">{Object.entries(impacts).map(([key, name]) =>
-      <span key={key}>{name} <b>{impact[key] ?? 0}</b></span>)}</div>}
-    {!!data.issueCount && <details open><summary>有 {data.issueCount} 项需核对</summary>
+      !(oa && ['unassigned','conflicts'].includes(key)) && <span key={key}>{name} <b>{impact[key] ?? 0}</b></span>)}</div>}
+    {oa && <>
+      <div className="fff-counts">
+        <span>备货 OA <b>{oa.documents}</b> 张</span><span>已完成 <b>{oa.done}</b> 行</span>
+        <span>待安排 <b>{oa.waiting}</b> 行</span><span>状态待核对 <b>{oa.check}</b> 行</span>
+      </div>
+      <div className="fff-meta">疑似重复 {oa.duplicate} 行，按原表逐行保留。未填采购跟单员 {oa.blankOwner} 行，已填但未匹配账号 {oa.unmatched} 行。</div>
+    </>}
+    {!!data.issueCount && <details open={!oa}><summary>有 {data.issueCount} 项需核对</summary>
       <ul>{data.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
       {data.issueCount > data.warnings.length && <small>仅显示前 {data.warnings.length} 项</small>}
     </details>}
-    <div className="fff-meta">确认后只替换「{titleOf(slot)}」，未包含的旧记录将不再计入本版。人工指派单独保留。</div>
+    <div className="fff-meta">确认后只替换「{titleOf(slot)}」，未包含的旧记录将不再计入本版。{oa ? '跟单员按表内姓名匹配已授权账号。' : '人工指派单独保留。'}</div>
     <div className="fff-actions"><button disabled={busy} className="primary" onClick={submit}>{busy ? '正在保存…' : '确认全量替换'}</button></div>
   </>;
 }

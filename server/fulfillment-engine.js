@@ -219,25 +219,61 @@ function progress(rows, files, lookup, issue) {
   }
 }
 
+function partStatus(source, byArrangement) {
+  if (byArrangement) {
+    const value = source.replace(/\s+/g, '');
+    if (['', '否', '未安排', '待安排'].includes(value)) return '待安排';
+    // 允许在明确的安排标记后附日期，例如「是11.2」。不从任意备注推断完成。
+    if (/^(是|已安排|已完成|完成)(?:(?:\d{4}[-./年])?\d{1,2}[-./月]\d{1,2}日?)?$/.test(value)) return '已完成';
+    return '待核对';
+  }
+  if (['已完成', '完成', '是', '已办结', '已结束'].includes(source)) return '已完成';
+  if (['进行中', '未完成', '待处理', '待跟进', '处理中', '否', '未开始', '待采购', '采购中'].includes(source)) return '进行中';
+  return '待核对';
+}
+
 function partRows(parts, issue) {
   const rows = [];
-  const grouped = group(parts || [], part => key('parts', part.po, part.line || part.code));
+  // 备货 OA 可以多次申请相同物料。表内常无行号，物料编码也可能还没创建。
+  const occurrences = new Map(), identical = new Map();
+  const grouped = group(parts || [], part => {
+    if (!part.isPartsOA) return key('parts', part.po, part.line || part.code);
+    const identity = part.line ? key('line', part.line)
+      : key('item', part.department, part.warehouse, part.code, part.sku, part.name);
+    const base = key('parts-oa', part.po, identity);
+    const n = (occurrences.get(base) || 0) + 1;
+    occurrences.set(base, n);
+    return key(base, n);
+  });
   for (const [id, entries] of grouped) {
     const part = entries[0];
     if (!clean(part.po)) {
       issue('parts', '配件需求总表', part, '需求单号缺失');
       continue;
     }
-    const sourceStatus = unique(entries.map(e => clean(e.status))).join('、');
-    const status = ['已完成', '完成', '是', '已办结', '已结束'].includes(sourceStatus) ? '已完成'
-      : ['进行中', '未完成', '待处理', '待跟进', '处理中', '否', '未开始', '待采购', '采购中'].includes(sourceStatus) ? '进行中' : '待核对';
+    const byArrangement = part.isPartsOA && Object.hasOwn(part, 'arrangement');
+    const sourceStatus = byArrangement ? clean(part.arrangement) : unique(entries.map(e => clean(e.status))).join('、');
+    const status = partStatus(sourceStatus, byArrangement);
     const row = { ...part, scene: 'parts', key: id, poKey: key('parts', part.po), sourceStatus, status,
       owners: entries, ambiguous: entries.length > 1, issue: '' };
+    if (part.isPartsOA) {
+      const { sourceRow, sourceSheet, ...values } = part;
+      const signature = JSON.stringify(values);
+      const previous = identical.get(signature);
+      if (previous) {
+        if (!previous.duplicate) warn(previous, '疑似重复，已按原表保留');
+        previous.duplicate = row.duplicate = true;
+        warn(row, '疑似重复，已按原表保留');
+      } else identical.set(signature, row);
+      if (!clean(row.code)) warn(row, '物料编码为空');
+      if (!clean(row.sku)) warn(row, '系统 SKU 为空');
+      if (!amount(row.qty) || row.qty === 0) warn(row, '备货数量缺失、无效或为零');
+    }
     if (row.ambiguous) {
       row.status = '待核对';
       warn(row, '需求单明细重复或缺少唯一分录标识');
     }
-    if (status === '待核对') warn(row, '需求状态缺失、冲突或无法识别');
+    if (status === '待核对') warn(row, byArrangement ? '无法识别是否安排，请核对原表' : '需求状态缺失、冲突或无法识别');
     rows.push(row);
   }
   return rows;
@@ -256,7 +292,7 @@ function dimensions(rows, files) {
       if (candidates.length > 1) warn(row, '维度表匹配冲突');
       return candidates.length === 1 ? candidates[0] : '';
     };
-    row.sku = values(product, 'sku') || values(lingxing.get(norm(row.code)), 'sku');
+    if (!row.isPartsOA) row.sku ||= values(product, 'sku') || values(lingxing.get(norm(row.code)), 'sku');
     row.brand = values(product, 'brand') || (row.sku && values(domestic.get(norm(row.sku)), 'brand'));
     if (row.supplier) row.buyer ||= values(buyers.get(key(row.supplier, row.code)), 'buyer');
     if (files.category && !product.length) warn(row, '商品分类缺少物料');
@@ -366,13 +402,13 @@ function reminders(row, today) {
     if (type === '待核对') tags.push('待核对');
     else {
       if (days != null && days <= 7) tags.push(days < 0 ? '已逾期' : '7天内到期');
-      if (type === '待收料' && daysBetween(row.expected, row.due) > 0) tags.push('预计延期');
+      if ((type === '待收料' || (type === '配件跟进' && row.isPartsOA)) && daysBetween(row.expected, row.due) > 0) tags.push('预计延期');
       if (type === '已收待入库') tags.push('待入库');
     }
     tasks.push({ key: row.key, type, qty, tags, days });
   };
   if (row.scene === 'parts') {
-    if (row.status === '进行中') add('配件跟进', row.qty ?? null);
+    if (row.status === '进行中' || row.status === '待安排') add('配件跟进', row.qty ?? null);
   } else if (row.qty > 0) {
     if (!row.closed && row.toReceive > 0) add('待收料', row.toReceive);
     if (row.toStore > 0) add('已收待入库', row.toStore);

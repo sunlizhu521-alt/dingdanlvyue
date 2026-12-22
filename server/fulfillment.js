@@ -112,11 +112,24 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
       .map(row => [slot === 'assignments' ? row.poKey : row.key, row]));
     const before = relevant(build(files));
     const counts = { added: 0, removed: 0, transferred: 0, unassigned: 0, conflicts: 0 };
+    if (slot === 'parts' && records.some(r => r.isPartsOA)) {
+      counts.parts = { documents: new Set(records.filter(r => r.isPartsOA).map(r => r.po)).size,
+        done: 0, waiting: 0, check: 0, duplicate: 0, blankOwner: 0, unmatched: 0 };
+    }
     for (const [key, row] of relevant(build({ ...files, [slot]: records }))) {
       if (!before.has(key)) counts.added++;
       else if (row.ownerId && row.ownerId !== before.get(key).ownerId) counts.transferred++;
       if (row.unassigned) counts.unassigned++;
       if (row.conflict) counts.conflicts++;
+      if (row.isPartsOA && counts.parts) {
+        const stats = counts.parts;
+        if (row.status === '已完成') stats.done++;
+        if (row.status === '待安排') stats.waiting++;
+        if (row.status === '待核对') stats.check++;
+        if (row.duplicate) stats.duplicate++;
+        if (!row.sourceOwner) stats.blankOwner++;
+        else if (!row.sourceOwnerId) stats.unmatched++;
+      }
       before.delete(key);
     }
     counts.removed = before.size;
