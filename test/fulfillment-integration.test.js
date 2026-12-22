@@ -38,10 +38,24 @@ test('备货 OA 只以是否安排判定完成，保留缺码行、原始 SKU �
   await assert.rejects(parseFulfillment('parts',await excel(['原模板',['需求单号','需求部门','跟单人','是否安排'],['A','仓储','甲','是']])),/完成状态/);
 });
 
+test('备货 OA 的带单位表头、部分尺寸及非正值按行判断，已安排未备好的日期风险与汇总一致', async ()=>{
+  const columns = partsColumns.map(x=>x.replace(/^(长|宽|高)/,'$1cm').replace('重量','重量（kg）'));
+  const arranged = part.with(14,'是11.2');
+  const {rows} = await parseFulfillment('parts',await excel(['仓储',columns,part,arranged,arranged.with(17,null),
+    arranged.with(16,0),arranged.with(18,-1),arranged.with(18,'待定'),arranged.with(14,'未知')]));
+  const all = buildFulfillment({files:{parts:rows},today:today()});
+  assert.deepEqual(all.map(r=>r.reminderBatch),['arrange','','prepare','prepare','prepare','prepare','']);
+  assert.deepEqual([all[0].boxLength, all[0].boxWidth, all[0].boxHeight,all[0].weight],[10,12,8,0.625]);
+  const waiting = viewFulfillment(all,{role:'manager',scenes:['parts']},today()).tasks.filter(t=>t.type==='已安排未备好');
+  assert.equal(waiting.length,4);
+  assert.deepEqual(waiting[0].tags,['7天内到期','预计延期']);
+  assert.deepEqual(waiting[0].tags,all[2].reminderTags);
+});
+
 test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按跟单员隔离权限及导出', async t=>{
   const {f,get,post,admin,board,login} = await fixture(t);
   const form = new FormData();
-  const raw = await oaFile(part,part,part.with(8,8).with(10,'徐宁').with(14,'是11.2'),
+  const raw = await oaFile(part,part,part.with(8,8).with(10,'徐宁').with(14,'是11.2').with(16,null),
     part.with(10,null).with(3,'OA02'),part.with(10,'未授权人员').with(4,null));
   form.append('file',new Blob([raw]),'配件需求_V2.xlsx');
   const preview = await f.request('/fulfillment/files/parts/preview',{session:admin,method:'POST',form});
@@ -63,8 +77,14 @@ test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按�
   assert.deepEqual((await parts(await login('xu'))).map(r=>r.sourceRow),[5]);
   assert.equal((await parts(await login('manager'))).length,0);
   assert.equal((await get('export?scene=parts&po=OA02',lin)).status,422);
+  assert.equal((await get('export?scene=parts&reminderBatch=prepare',lin)).status,422);
+  const second = await get('export?scene=parts&reminderBatch=prepare',manager);
+  const readySheet = (await new ExcelJS.Workbook().xlsx.load(second.bytes)).worksheets[0];
+  assert.equal(readySheet.rowCount,2);
+  assert.equal(readySheet.getCell('AA1').value,'备货状态');
+  assert.equal(readySheet.getCell('AA2').value,'未备好');
   const params = new URLSearchParams({scene:'parts',department:'仓储',po:'OA01',sourceOwner:'林悦',
-    arrangement:'__empty__',status:'待安排',q:'一号仓',duplicate:'1'});
+    arrangement:'__empty__',status:'待安排',q:'一号仓',duplicate:'1',reminderBatch:'arrange',readiness:'已备好'});
   const exported = await get('export?'+params,manager);
   assert.equal(exported.status,200,exported.data?.error);
   const book = await new ExcelJS.Workbook().xlsx.load(exported.bytes);
@@ -80,6 +100,7 @@ test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按�
   assert.equal(sheet.getCell('O2').value,null);
   assert.equal(sheet.getCell('T2').value,0.625);
   assert.equal(sheet.getCell('U2').value,'/');
+  assert.equal(sheet.getCell('AA2').value,'已备好');
   assert.equal(sheet.getCell('A4').border,undefined);
 });
 async function fixture(t) {

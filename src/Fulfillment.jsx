@@ -5,9 +5,11 @@ import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
 import FulfillmentFiles from './FulfillmentFiles.jsx';
 import FulfillmentAdmin from './FulfillmentAdmin.jsx';
+import PartsReminders from './PartsReminders.jsx';
 import './fulfillment.css';
 
-const pages = { board: '履约总览', tasks: '跟进清单', ...SCENES, exceptions: '异常管理', files: '文件管理', admin: '账号与权限' };
+const pages = { board: '履约总览', tasks: '跟进清单', ...SCENES, exceptions: '异常管理', files: '文件管理', admin: '账号与权限', reminders: '钉钉提醒' };
+const batches = { arrange: '未安排', prepare: '已安排未备好' };
 const alerts = [
   ['已逾期', 'late', 'red'], ['7天内到期', 'calendar', 'gold'], ['预计延期', 'risk', 'orange'],
   ['待入库', 'inbound', 'teal'], ['待核对', 'review', 'purple'],
@@ -15,6 +17,7 @@ const alerts = [
 const reviewLabels = { assign: '待分配', conflict: '分工冲突', project: '项目待核对', assess: '考核待补计', source: '数据核对' };
 const sceneColors = { stock: 'teal', electric: 'blue', b2b: 'purple', parts: 'gold' };
 const icons = {
+  reminders: 'M5 10a7 7 0 0 1 14 0c0 4 2 5 2 7H3c0-2 2-3 2-7M10 20a2.5 2.5 0 0 0 4 0',
   board: 'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
   tasks: 'M4 5l1.5 1.5L8 3.7M11 5h10M4 12l1.5 1.5L8 10.7M11 12h10M4 19l1.5 1.5L8 17.7M11 19h10',
   stock: 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4',
@@ -72,7 +75,10 @@ function reviews({ rows, issues = [] }) {
 
 export default function Fulfillment({ user, onLogout, onPassword, loggingOut, sessionError }) {
   const [version, setVersion] = useState(0);
-  const [location, setLocation] = useState({});
+  const [location, setLocation] = useState(() => {
+    const batch = new URLSearchParams(window.location.search).get('parts');
+    return Object.hasOwn(batches, batch) ? { page: 'parts', batch } : {};
+  });
   const [expanded, setExpanded] = useState(false);
   const { data, loading, error } = useResource('/fulfillment/dashboard', version);
   const exceptions = useMemo(() => data && reviews(data), [data]);
@@ -89,7 +95,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
   const groups = viewer ? [
     ['工作台', ['board', 'tasks']],
     ['业务场景', Object.keys(SCENES).filter(k => viewer.scenes.includes(k))],
-    ['管理', [!personal && 'exceptions', files && 'files', viewer.role === 'admin' && 'admin'].filter(Boolean)],
+    ['管理', [!personal && 'exceptions', files && 'files', viewer.role === 'admin' && 'reminders', viewer.role === 'admin' && 'admin'].filter(Boolean)],
   ] : [];
   const page = groups.some(([, keys]) => keys.includes(location.page)) ? location.page : personal ? 'tasks' : 'board';
   const name = user.displayName || user.username;
@@ -131,9 +137,10 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
           </header>
           {page === 'board' && <Board data={data} navigate={navigate}/>}
           {page === 'tasks' && <Tasks data={data} location={location}/>}
-          {Object.hasOwn(SCENES, page) && <Business key={page} scene={page} data={data} navigate={navigate}/>}
+          {Object.hasOwn(SCENES, page) && <Business key={page} scene={page} data={data} navigate={navigate} batch={location.batch}/>}
           {page === 'exceptions' && <Exceptions data={data} items={exceptions} reload={reload} loading={loading}/>}
           {page === 'admin' && <FulfillmentAdmin viewer={viewer} onChange={reload}/>}
+          {page === 'reminders' && <PartsReminders revision={data.revision}/>}
           {page === 'files' && <FulfillmentFiles viewer={viewer} onChange={reload}/>}
         </>}
     </main>
@@ -286,9 +293,9 @@ function PartsOAFields({ row: r }) {
       ['是否安排', r.arrangement || '未填写'], ['履约状态', <Status value={r.status}/>], ['来源工作表', r.sourceSheet],
       ...(r.sourceStatus && r.arrangement == null ? [['原表完成状态', r.sourceStatus]] : []),
     ]}/>
-    {packaging.some(([, value]) => value != null && value !== '') && <>
+    {(r.readiness || packaging.some(([, value]) => value != null && value !== '')) && <>
       <h3>包装信息</h3>
-      <Fields pairs={packaging}/>
+      <Fields pairs={r.readiness ? [['备货状态', r.readiness], ...packaging] : packaging}/>
     </>}
   </>;
 }
@@ -389,8 +396,8 @@ function Tasks({ data, location }) {
 }
 
 const statusTone = status => {
-  if (['已入库', '已完成', '采购完成'].includes(status)) return 'teal';
-  if (['已关闭', '已结案，未收齐', '待核对'].includes(status)) return 'gold';
+  if (['已入库', '已完成', '采购完成', '已备好', '已安排'].includes(status)) return 'teal';
+  if (['已关闭', '已结案，未收齐', '待核对', '未备好'].includes(status)) return 'gold';
   return 'blue';
 };
 function Status({ value }) {
@@ -425,8 +432,9 @@ function PartsSummary({ rows }) {
           {oa && num(new Set(items.map(r => r.po)).size) + ' 份备货 OA · '}{num(items.length)} 条需求
         </small></div>
         <div className="ff-dept">
-          <strong>{pct(done, items.length)}</strong><span>已完成 {done} 条</span>
+          <strong>{pct(done, items.length)}</strong><span>{oa && items.every(r => r.readiness) ? '已安排' : '已完成'} {done} 条</span>
           {partsStatuses(items).slice(1).map(label => <span key={label}>{label} {num(items.filter(r => r.status === label).length)}</span>)}
+          {items.some(r => r.readiness) && <span>已安排未备好 {num(items.filter(r => r.reminderBatch === 'prepare').length)} 条</span>}
         </div>
       </section>;
     })}
@@ -434,12 +442,12 @@ function PartsSummary({ rows }) {
 }
 
 function PartsFilters({ rows, filters, setFilters, personal }) {
-  const titles = { department: '全部需求部门', po: '全部备货 OA', sourceOwner: '全部采购跟单员', arrangement: '全部安排记录' };
-  const blanks = { department: '未填部门', po: '未填单号', sourceOwner: '未填跟单员', arrangement: '未填安排' };
+  const titles = { department: '全部需求部门', po: '全部备货 OA', sourceOwner: '全部采购跟单员', arrangement: '全部安排记录', readiness: '全部备货状态', reminderBatch: '全部提醒批次' };
+  const blanks = { department: '未填部门', po: '未填单号', sourceOwner: '未填跟单员', arrangement: '未填安排', readiness: '无备货状态' };
   return PARTS_FILTERS.map(key => {
     if (personal && key === 'sourceOwner') return null;
     const values = new Set(rows.map(r => r[key] || ''));
-    const options = [...values].map(v => [v || '__empty__', v || blanks[key]]);
+    const options = key === 'reminderBatch' ? Object.entries(batches) : [...values].map(v => [v || '__empty__', v || blanks[key]]);
     return <Filter key={key} title={titles[key]} value={filters[key] || ''} options={options}
       onChange={value => setFilters({ ...filters, [key]: value })}/>;
   });
@@ -449,7 +457,7 @@ function PartsOATable({ items, onSelect }) {
   return <div className="ff-table ff-parts-table"><table aria-label="配件需求明细">
     <thead><tr>
       <th>备货 OA</th><th>配件 / 系统 SKU</th><th>需求部门 / 提出人</th><th>备货数量</th>
-      <th>采购跟单员</th><th>希望发货时间</th><th>状态 / 安排</th>
+      <th>采购跟单员</th><th>希望发货时间</th><th>安排 / 备货</th>
     </tr></thead>
     <tbody>{items.map(r => <tr key={r.key}>
       <td><button className="ff-link" onClick={() => onSelect(r.key)}
@@ -461,17 +469,18 @@ function PartsOATable({ items, onSelect }) {
       <td data-label="采购跟单员">{(r.sourceOwner ?? r.owner) || '未填写'}{r.sourceOwner && !r.owner && <small>账号未匹配</small>}
         <small>{r.supplier}</small></td>
       <td data-label="希望发货">{field(r.due)}{r.expected && <small>预估交付 {r.expected}</small>}</td>
-      <td><Status value={r.status}/>{r.arrangement && <small>{r.arrangement}</small>}
+      <td><Status value={r.readiness && r.status === '已完成' ? '已安排' : r.status}/>
+        {r.readiness && <small><Status value={r.readiness}/></small>}{r.arrangement && <small>{r.arrangement}</small>}
         {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}</td>
     </tr>)}</tbody>
   </table></div>;
 }
 
-function Business({ scene, data, navigate }) {
+function Business({ scene, data, navigate, batch }) {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [ownerId, setOwnerId] = useState('');
-  const [partFilters, setPartFilters] = useState({});
+  const [partFilters, setPartFilters] = useState(batch ? { reminderBatch: batch } : {});
   const [project, setProject] = useState(null);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -484,8 +493,8 @@ function Business({ scene, data, navigate }) {
   const detail = rows.find(r => r.key === selected);
   const filters = useMemo(() => ({
     scene, q: q.trim(), status, ownerId, projectId: project?.projectId, projectName: project?.projectId ? '' : project?.projectName,
-    ...(oa && partFilters),
-  }), [scene, q, status, ownerId, project, oa, partFilters]);
+    ...(parts && partFilters),
+  }), [scene, q, status, ownerId, project, parts, partFilters]);
   const filtered = useMemo(() => rows.filter(r => matchesFilters(r, filters)), [rows, filters]);
   const owners = [...new Map(rows.filter(r => r.ownerId).map(r => [r.ownerId, r.owner]))];
   const states = [...new Set(rows.map(r => r.status))].map(s => [s, s]);
@@ -504,12 +513,13 @@ function Business({ scene, data, navigate }) {
     {parts && <PartsSummary rows={rows}/>}
     <section className="ff-card">
       <div className="ff-section">
-        <h2>{project ? projectText(project) : parts ? '配件需求明细' : '采购订单明细'} <small>{num(filtered.length)} 行</small></h2>
+        <h2>{project ? projectText(project) : parts ? batches[partFilters.reminderBatch] || '配件需求明细' : '采购订单明细'} <small>{num(filtered.length)} 行</small></h2>
         {oa && <label className="ff-parts-duplicates">
           <input type="checkbox" checked={partFilters.duplicate === '1'}
             onChange={e => setPartFilters({ ...partFilters, duplicate: e.target.checked ? '1' : '' })}/>
           仅看疑似重复（{num(rows.filter(r => r.duplicate).length)} 行）
         </label>}
+        {parts && data.viewer.role === 'admin' && <button className="ff-link" onClick={() => navigate('reminders')}>钉钉提醒</button>}
         <button className="ff-link" onClick={() => navigate('tasks', { scene })}>查看待办 <Icon name="arrow" size={16}/></button>
       </div>
       <div className="ff-toolbar">

@@ -232,7 +232,14 @@ function partStatus(source, byArrangement) {
   return '待核对';
 }
 
-function partRows(parts, issue) {
+function deadlineTags(row, today, includeExpected) {
+  const tags = [], days = daysBetween(row.due, today);
+  if (days != null && days <= 7) tags.push(days < 0 ? '已逾期' : '7天内到期');
+  if (includeExpected && daysBetween(row.expected, row.due) > 0) tags.push('预计延期');
+  return tags;
+}
+
+function partRows(parts, issue, today) {
   const rows = [];
   // 备货 OA 可以多次申请相同物料。表内常无行号，物料编码也可能还没创建。
   const occurrences = new Map(), identical = new Map();
@@ -256,6 +263,12 @@ function partRows(parts, issue) {
     const status = partStatus(sourceStatus, byArrangement);
     const row = { ...part, scene: 'parts', key: id, poKey: key('parts', part.po), sourceStatus, status,
       owners: entries, ambiguous: entries.length > 1, issue: '' };
+    if (byArrangement) {
+      const ready = [part.boxLength, part.boxWidth, part.boxHeight].every(n => Number.isFinite(n) && n > 0);
+      row.readiness = ready ? '已备好' : '未备好';
+      row.reminderBatch = status === '待安排' ? 'arrange' : status === '已完成' && !ready ? 'prepare' : '';
+      row.reminderTags = deadlineTags(row, today, true);
+    }
     if (part.isPartsOA) {
       const { sourceRow, sourceSheet, ...values } = part;
       const signature = JSON.stringify(values);
@@ -387,7 +400,7 @@ export function buildFulfillment({ files = {}, users = [], electricId, overrides
   const lookup = orderIndex(rows);
   deliveries(rows, files, lookup, today, issue);
   progress(rows, files, lookup, issue);
-  rows.push(...partRows(files.parts, issue));
+  rows.push(...partRows(files.parts, issue, today));
   dimensions(rows, files);
   assign(rows, users, electricId, new Map(overrides.map(m => [m.key, m])), history, today);
   // Orphan source records are kept out of order counts and only returned after scope checks.
@@ -401,14 +414,14 @@ function reminders(row, today) {
     const tags = [];
     if (type === '待核对') tags.push('待核对');
     else {
-      if (days != null && days <= 7) tags.push(days < 0 ? '已逾期' : '7天内到期');
-      if ((type === '待收料' || (type === '配件跟进' && row.isPartsOA)) && daysBetween(row.expected, row.due) > 0) tags.push('预计延期');
+      tags.push(...deadlineTags(row, today, type === '待收料' || row.isPartsOA));
       if (type === '已收待入库') tags.push('待入库');
     }
     tasks.push({ key: row.key, type, qty, tags, days });
   };
   if (row.scene === 'parts') {
     if (row.status === '进行中' || row.status === '待安排') add('配件跟进', row.qty ?? null);
+    if (row.reminderBatch === 'prepare') add('已安排未备好', row.qty ?? null);
   } else if (row.qty > 0) {
     if (!row.closed && row.toReceive > 0) add('待收料', row.toReceive);
     if (row.toStore > 0) add('已收待入库', row.toStore);

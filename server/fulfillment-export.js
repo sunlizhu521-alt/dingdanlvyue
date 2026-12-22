@@ -21,6 +21,7 @@ const partsOa = [
   ['packQty','大包数量','qty'], ['boxLength','长（单箱规格）','qty'], ['boxWidth','宽（单箱规格）','qty'],
   ['boxHeight','高（单箱规格）','qty'], ['weight','重量','qty'], ['purchaseRef','采购订单号'],
   ['status','履约状态'], ['owner','系统跟单人'], ['sourceSheet','原工作表'], ['sourceRow','原表行号'], ['issue','核对事项'],
+  ['readiness','备货状态'],
 ];
 function convert(key, type, raw) {
   if (raw == null || raw === '') return null;

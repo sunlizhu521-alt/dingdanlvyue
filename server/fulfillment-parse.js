@@ -99,8 +99,8 @@ const fields = {
     code: '物料编码（数字）-必填|' + purchase.code, sku: '系统SKU-必填|系统SKU|SKU',
     name: '中文名称|' + purchase.name, warehouse: '入库仓', supplier: '供应商|供应商名称',
     leadDays: '供应商标准交期（天数）', expected: '预估交付时间|预计交付日期', arrangement: '是否安排',
-    packQty: '大包数量', boxLength: '长（单箱规格）', boxWidth: '宽（单箱规格）', boxHeight: '高（单箱规格）',
-    weight: '重量', purchaseRef: '采购订单号不需要创建用/|采购订单号',
+    packQty: '大包数量', boxLength: '长（单箱规格）|长cm（单箱规格）', boxWidth: '宽（单箱规格）|宽cm（单箱规格）',
+    boxHeight: '高（单箱规格）|高cm（单箱规格）', weight: '重量|重量（kg）', purchaseRef: '采购订单号不需要创建用/|采购订单号',
   },
   borrow: { ...purchase, qty: '借调数量|借调量|数量', owner, note },
 };

@@ -75,7 +75,7 @@ function resolveRows(db, input, visible, users) {
   return results;
 }
 
-export function createFulfillmentRouter(db, { adminUserId, today = businessDay, demo = false, syncSource = null } = {}) {
+export function createFulfillmentRouter(db, { adminUserId, today = businessDay, demo = false, syncSource = null, partsReminders } = {}) {
   initializeAccess(db);
   const router = Router();
   const getViewer = id => requireViewer(db, adminUserId, id);
@@ -168,8 +168,13 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
     res.json({ ok: true });
   });
   router.use('/admin', (req, _res, next) => {
-    if (req.viewer.role !== 'admin') throw fail(403, '仅履约超级管理员可以管理账号');
+    if (req.viewer.role !== 'admin') throw fail(403, '仅履约超级管理员可以操作此功能');
     next();
+  });
+  router.get('/admin/parts-reminders', (_req, res) => res.json(partsReminders.preview()));
+  router.post('/admin/parts-reminders', async (req, res) => {
+    await partsReminders.update(req.viewer, req.body);
+    res.json(partsReminders.preview());
   });
   router.get('/admin', (_req, res) => {
     const users = fulfillmentAccounts(db, adminUserId, true);

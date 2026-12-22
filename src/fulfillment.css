@@ -65,6 +65,13 @@
 .ff-card > .ff-section:not(:last-child), .ff-toolbar:not(:last-child), .ff-card > .notice { margin-bottom: 14px; }
 .ff-section { flex-wrap: wrap; }
 .ff-section h2 small { display: inline-block; margin-left: 7px; }
+.ff-ding p { color: var(--muted); font-size: 14px; margin: 9px 0; }
+.ff-ding pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0; padding: 16px; border-radius: 10px; background: #f0f8f8; color: #174854; font-size: 14px; font-family: inherit; line-height: 1.9; }
+.ff-ding form, .ff-ding label { display: grid; gap: 8px; font-size: 14px; }
+.ff-ding form { max-width: 580px; margin-top: 14px; border-top: 1px solid var(--rule); padding-top: 14px; gap: 14px; }
+.ff-ding form button { justify-self: start; }
+.ff-ding form input { min-width: 0; width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 8px; }
+.ff-ding .ff-toolbar { margin: 0; }
 .ff-teal { --tone: #0b7c78; --tint: #dcf5f0; }
 .ff-red { --tone: #bc423e; --tint: #feeceb; }
 .ff-gold { --tone: #955c09; --tint: #fef1d4; }

@@ -1,4 +1,4 @@
-export const PARTS_FILTERS = ['department', 'po', 'sourceOwner', 'arrangement'];
+export const PARTS_FILTERS = ['department', 'po', 'sourceOwner', 'arrangement', 'readiness', 'reminderBatch'];
 const exact = ['scene', 'status', 'ownerId', 'projectId', 'projectName'];
 const searchable = ['po', 'code', 'name', 'projectId', 'projectName', 'supplier', 'department', 'owner', 'sku'];
 const partsSearchable = [...searchable, 'sourceOwner', 'applicant', 'warehouse', 'purchaseRef'];
