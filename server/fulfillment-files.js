@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import { MAX_UPLOAD_BYTES } from '../../../shared/constants.js';
@@ -167,29 +167,32 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
     const items = [];
     for (const slot of slots) {
       const id = slot.id;
+      const report = {};
       let rows;
-      try { rows = await syncSource(id); }
-      catch {
-        items.push({ slot: id, status: '读取失败，保留原版本' });
+      try { rows = await syncSource(id, report); }
+      catch (err) {
+        const known = ['维度表内容无法解析','维度表含无效记录','维度表含空白或无效记录'];
+        const reason = known.includes(err?.message) ? err.message : '读取失败';
+        items.push({ slot: id, status: reason + '，保留原版本' });
         continue;
       }
       refresh(req);
       check(req.viewer, id, 'sync');
       if (!Array.isArray(rows) || !rows.length ||
           rows.some(r => !r || typeof r !== 'object' || Array.isArray(r) || !Object.values(r).some(v => String(v ?? '').trim()))) {
-        items.push({ slot: id, status: '来源无有效数据，保留原版本' });
+        items.push({ slot: id, status: (report.status || '来源无有效数据') + '，保留原版本' });
         continue;
       }
       const previous = current(db, id);
-      const previousRows = previous.id ? JSON.parse(db.prepare('SELECT rows_json FROM fulfillment_versions WHERE id=?').get(previous.id).rows_json) : [];
+      const previousRows = previous.id ? db.prepare('SELECT value FROM json_each((SELECT rows_json FROM fulfillment_versions WHERE id=?))').iterate(previous.id) : [];
       const diff = dimensionDiff(previousRows, rows);
       if (!diff.added && !diff.removed) {
-        items.push({ slot: id, status: '内容相同，已跳过' });
+        items.push({ slot: id, status: '内容相同，已跳过', bytes:report.bytes });
         continue;
       }
       const conflict = previous.source === '上传';
       items.push({ ...stage(db, req.viewer, id, rows, '同步', slot.label + '（采购跟单进度）'),
-        conflict, diff, status: conflict ? '与手动上传版本不同' : '待同步' });
+        conflict, diff, bytes:report.bytes, status: conflict ? '与手动上传版本不同' : '待同步' });
     }
     refresh(req);
     for (const item of items) check(req.viewer, item.slot, 'sync');
@@ -258,13 +261,15 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
 
 // A reordered dimension file has identical content. Keep duplicate row counts.
 function dimensionDiff(previous, next) {
-  const key = row => JSON.stringify(Object.entries(row)
+  const key = row => createHash('sha256').update(JSON.stringify(Object.entries(row)
     .filter(([k, v]) => !['sourceSheet', 'sourceRow'].includes(k) && v !== '' && v != null)
-    .sort(([a], [b]) => a.localeCompare(b)));
+    .sort(([a], [b]) => a.localeCompare(b)))).digest('base64');
   const counts = new Map();
-  for (const row of previous) {
-    const k = key(row);
+  let previousCount = 0;
+  for (const {value} of previous) {
+    const k = key(JSON.parse(value));
     counts.set(k, (counts.get(k) || 0) + 1);
+    previousCount++;
   }
   let added = 0;
   for (const row of next) {
@@ -272,5 +277,5 @@ function dimensionDiff(previous, next) {
     if (counts.get(k)) counts.set(k, counts.get(k) - 1);
     else added++;
   }
-  return { added, removed: previous.length - next.length + added };
+  return { added, removed: previousCount - next.length + added };
 }

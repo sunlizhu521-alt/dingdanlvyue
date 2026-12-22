@@ -50,22 +50,44 @@ export function dimensionRow(record) {
   return result;
 }
 
-export function readDimension(filename, slot) {
+// The optional report lets the preview distinguish an absent source from a
+// draft or an applied sheet with no rows, without exposing database details.
+export function readDimension(filename, slot, report = {}) {
   if (typeof slot !== 'string' || !Object.hasOwn(sourceSlots, slot)) throw new Error('不支持的维度表');
-  // The source replaces its database file on save. Reopen it for every read.
+  const id = sourceSlots[slot];
   const db = new DatabaseSync(filename, { readOnly: true });
-  let data;
   try {
-    data = db.prepare(`SELECT CASE WHEN length(CAST(rows_json AS BLOB)) <= 20971520 THEN rows_json END rows_json
-      FROM dimension_files WHERE slot_id = ? AND applied = 1`).get(sourceSlots[slot]);
+    db.exec('BEGIN');
+    const source = db.prepare(`SELECT applied,
+      CASE WHEN applied=1 THEN length(CAST(rows_json AS BLOB)) END bytes,
+      CASE WHEN applied=1 AND json_valid(rows_json) THEN json_type(rows_json) END kind
+      FROM dimension_files WHERE slot_id=?`).get(id);
+    if (!source || source.applied !== 1) {
+      report.status = source ? '源表尚未生效' : '源系统未上传';
+      return [];
+    }
+    report.bytes = source.bytes;
+    if (source.kind !== 'array') throw new Error('维度表内容无法解析');
+    // The source contains both the mapped columns and the entire original
+    // worksheet row. Never materialize the full input JSON in V8.
+    const each = db.prepare(`SELECT j.type, j.value
+      FROM json_each((SELECT rows_json FROM dimension_files WHERE slot_id=? AND applied=1)) j`);
+    const rows = [];
+    for (const entry of each.iterate(id)) {
+      if (entry.type !== 'object') throw new Error('维度表含无效记录');
+      const row = dimensionRow(JSON.parse(entry.value));
+      // Large product catalogs duplicate many unrelated Excel columns in raw.
+      // Keep every mapped field and leave that extra copy in the source only.
+      if (slot === 'category' && source.bytes > 20 * 1024 ** 2 && row.code) {
+        delete row.raw;
+        delete row.rawRow;
+        delete row._raw;
+      }
+      rows.push(row);
+    }
+    if (!rows.length) report.status = '源表已生效但没有明细';
+    return rows;
   } finally {
     db.close();
   }
-  if (!data) return [];
-  if (data.rows_json == null) throw new Error('维度表为空或超出单表读取限制');
-  let rows;
-  try { rows = JSON.parse(data.rows_json); }
-  catch { throw new Error('维度表内容无法解析'); }
-  if (!Array.isArray(rows)) throw new Error('维度表格式无效');
-  return rows.map(dimensionRow);
 }

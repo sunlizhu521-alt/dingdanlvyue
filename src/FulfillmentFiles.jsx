@@ -59,7 +59,8 @@ function SyncList({ items, apply, busy }) {
     {items.map(item => <label key={item.slot} className="fff-sync">
       <input type="checkbox" disabled={busy || !item.token} checked={checked.includes(item.token)}
         onChange={e => setChecked(e.target.checked ? [...checked, item.token] : checked.filter(t => t !== item.token))} />
-      <span>{titleOf(item.slot)}{item.diff && <small>当前 {item.previous.count} 行 → 来源 {item.count} 行　新增 {item.diff.added} · 移出 {item.diff.removed}</small>}</span>
+      <span>{titleOf(item.slot)}{item.bytes > 0 && <small>源表数据 {(item.bytes / 1048576).toFixed(2)} MiB</small>}
+        {item.diff && <small>当前 {item.previous.count} 行 → 来源 {item.count} 行　新增 {item.diff.added} · 移出 {item.diff.removed}</small>}</span>
       <span className={item.conflict ? 'fff-attention' : ''}>{item.status}</span>
     </label>)}
     <div className="fff-actions"><button className="primary" disabled={busy || !checked.length} onClick={() => apply(checked)}>确认同步 {checked.length} 张表</button></div>

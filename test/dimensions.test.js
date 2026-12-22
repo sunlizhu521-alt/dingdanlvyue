@@ -73,10 +73,17 @@ test('无文件时不创建库，缺表或损坏时拒绝整批，草稿和空�
   new DatabaseSync(filename).close();
   assert.throws(read);
   save([['productCategory', '损坏内容', 0]]);
+  const draft={}, missing={}, empty={};
+  assert.deepEqual(readDimension(filename,'category',draft),[]);
+  assert.deepEqual(readDimension(filename,'buyers',missing),[]);
+  assert.deepEqual(draft,{status:'源表尚未生效'});
+  assert.deepEqual(missing,{status:'源系统未上传'});
   assert.deepEqual(read(), []);
   assert.deepEqual(readDimension(filename, 'buyers'), []);
   save([['productCategory', []]]);
   assert.deepEqual(read(), []);
+  assert.deepEqual(readDimension(filename,'category',empty),[]);
+  assert.equal(empty.status,'源表已生效但没有明细');
   for (const rows of ['损坏内容', {}, null, [{ code: 'A' }, null], [[]], ['非对象'], [{}], [{ raw: {}, sku: '  ' }]]) {
     save([['productCategory', rows]]);
     assert.throws(read, /维度表/);

@@ -70,6 +70,36 @@ test('首次同步仅写入生效维度，保留历史，重启不覆盖，不�
   assert.equal(readFiles(db).category[0].raw.备注,'完整原表');
 });
 
+test('同步预览区分未上传、草稿、空表、损坏和新增，确认后再比对可跳过相同数据', async t=>{
+  const {put,settings}=setup(t);
+  const config={};
+  const f=await appFixture(t,{fulfillmentOptions:config});
+  const user=f.db.prepare('SELECT id,display_name FROM users WHERE is_admin=1').get();
+  Object.assign(config,activateFulfillment(f.db,{...settings,userId:user.id,expectedName:user.display_name}));
+  put('productCategory',[{materialCode:'0001',brand:'甲'},{materialCode:'0002',brand:'乙'}]);
+  put('purchaseAssignment',[{purchaseOwner:'甲'}],0);
+  put('spare1',[]);
+  put('warehouseMaterialMap',[{}]);
+  await f.restart();
+  const session=await f.login('admin',ADMIN_PASSWORD);
+  const post=async(path,body={})=>f.request('/fulfillment/files/'+path,{method:'POST',session,body});
+  const preview=async()=>Object.fromEntries((await post('sync')).data.items.map(i=>[i.slot,i]));
+  const items=await preview();
+  assert.match(items.buyers.status,/尚未生效/);
+  assert.match(items.warehouses.status,/没有明细/);
+  assert.match(items.locations.status,/空白或无效/);
+  assert.match(items.domestic.status,/未上传/);
+  assert.ok(items.category.bytes>0);
+  assert.equal(items.category.diff.added,2);
+  assert.deepEqual(readFiles(f.db),{});
+  assert.equal((await post('sync/apply',{tokens:[items.category.token]})).status,200);
+  put('productCategory',[{materialCode:'0002',brand:'乙'},{materialCode:'0001',brand:'甲'}]);
+  assert.match((await preview()).category.status,/内容相同/);
+  put('productCategory',[{materialCode:'0002',brand:'乙'},{materialCode:'0002',brand:'乙'}]);
+  assert.deepEqual((await preview()).category.diff,{added:1,removed:1});
+  assert.equal(readFiles(f.db).category[0].code,'0001');
+});
+
 test('正式配置可沿用原登录会话，匿名仅可查看无敏感信息的发布状态', async t=>{
   const config={};
   const f=await appFixture(t,{fulfillmentOptions:config});
