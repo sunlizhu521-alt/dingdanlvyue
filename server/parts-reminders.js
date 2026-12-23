@@ -13,21 +13,33 @@ export function createPartsReminders(db, {
   send = sendRobotText,
 } = {}) {
   // 试发和定时发送分别占位，互不影响。表名只来自下方的固定常量。
-  function runLog(table) {
+  function runLog(table, perVersion = false) {
     db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
-      day TEXT PRIMARY KEY, version INTEGER, state TEXT NOT NULL, items INTEGER NOT NULL,
-      sent INTEGER NOT NULL DEFAULT 0, batches INTEGER NOT NULL
+      day TEXT NOT NULL, version INTEGER, state TEXT NOT NULL, items INTEGER NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0, batches INTEGER NOT NULL,
+      PRIMARY KEY (${perVersion ? 'day,version' : 'day'})
     )`);
     return {
-      last: db.prepare(`SELECT * FROM ${table} ORDER BY day DESC LIMIT 1`),
+      last: db.prepare(`SELECT * FROM ${table} ORDER BY day DESC, rowid DESC LIMIT 1`),
       claim: db.prepare(`INSERT INTO ${table}(day,version,state,items,batches)
-        VALUES(?,?,'sending',?,?) ON CONFLICT(day) DO NOTHING`),
-      sent: db.prepare(`UPDATE ${table} SET sent=? WHERE day=?`),
-      finish: db.prepare(`UPDATE ${table} SET state=? WHERE day=?`),
+        VALUES(?,?,'sending',?,?) ON CONFLICT DO NOTHING`),
+      sent: db.prepare(`UPDATE ${table} SET sent=? WHERE day=? AND version IS ?`),
+      finish: db.prepare(`UPDATE ${table} SET state=? WHERE day=? AND version IS ?`),
     };
   }
   const scheduled = runLog('ff_parts_reminder_runs');
   const trial = runLog('ff_parts_reminder_trials');
+  // 沿用原表保留每天首次试发和旧回执，换版后的手动试发单独记录。
+  const versionTrials = runLog('ff_parts_reminder_version_trials', true);
+  const tried = db.prepare('SELECT 1 FROM ff_parts_reminder_version_trials WHERE day=? AND version=?');
+  function trialStatus(day, version) {
+    const first = trial.last.get();
+    const extra = versionTrials.last.get();
+    const lastTrial = extra && (!first || extra.day >= first.day) ? extra : first;
+    const trialUsed = lastTrial?.day === day && (lastTrial.state !== 'sent' ||
+      first?.version === version || Boolean(tried.get(day, version)));
+    return { lastTrial: lastTrial ?? null, trialUsed, runs: first?.day === day ? versionTrials : trial };
+  }
   const active = () => db.prepare("SELECT version FROM fulfillment_active WHERE slot='parts'").get()?.version ?? null;
 
   function digest(day) {
@@ -43,7 +55,9 @@ export function createPartsReminders(db, {
   }
   async function dispatch(current, { day, version, count, messages }, actor = null) {
     // 发送前持久化占位。网络超时可能已送达，重启和并行检查均不自动重发。
-    const runs = actor ? trial : scheduled;
+    const status = actor && trialStatus(day, version);
+    if (status?.trialUsed) throw fail(409, '本版今天已试发或上次试发尚未确认，请核对发送记录。');
+    const runs = status?.runs ?? scheduled;
     const claimed = runs.claim.run(day, version, count, messages.length);
     if (!claimed.changes) {
       if (actor) throw fail(409, '今天已试发过配件提醒，请刷新查看发送记录。');
@@ -58,12 +72,12 @@ export function createPartsReminders(db, {
           break;
         }
         await send(current, message);
-        runs.sent.run(++sent, day);
+        runs.sent.run(++sent, day, version);
       }
     } catch {
       state = 'unconfirmed';
     }
-    runs.finish.run(state, day);
+    runs.finish.run(state, day, version);
     const result = { sent:'钉钉已接收', empty:'无待提醒需求', stopped:'配置或数据已变化，已停止', unconfirmed:'回执未确认，请核对群消息' };
     log(actor, actor ? '试发配件钉钉提醒' : '配件钉钉提醒',
       result[state] + '，' + count + ' 行，已确认 ' + sent + '/' + messages.length + ' 条', ['sent','empty'].includes(state));
@@ -89,9 +103,11 @@ export function createPartsReminders(db, {
   }
   function preview() {
     const current = config();
-    return { ...digest(beijingDate(now())), configured: Boolean(current), group,
+    const next = digest(beijingDate(now()));
+    const { lastTrial, trialUsed } = trialStatus(next.day, next.version);
+    return { ...next, configured: Boolean(current), group,
       enabled: current?.enabled === true, revision: current?.revision ?? null,
-      last: scheduled.last.get() ?? null, lastTrial: trial.last.get() ?? null };
+      last: scheduled.last.get() ?? null, lastTrial, trialUsed };
   }
   let challenge, lastVerify;
   async function update(actor, body = {}) {

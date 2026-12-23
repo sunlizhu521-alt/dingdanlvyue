@@ -47,6 +47,12 @@ async function fixture(t) {
   return {app,admin,login,file,service,calls,code,post,bind,clear,after:cb=>{afterSend=cb;},at:iso=>{time=new Date(iso);},fail:()=>{fail=true;}};
 }
 
+function replaceParts(f,day) {
+  f.clear();
+  seedFiles(f.app.db,{parts:[{isPartsOA:true,po:'OA-NEW',arrangement:'否',qty:1,sourceRow:3}]},day);
+  return f.service().preview();
+}
+
 test('仅履约超级管理员可查看或配置配件提醒，绑定限时限次，不回显凭据', async t=>{
   const f=await fixture(t);
   const {app,post,login,calls,service}=f;
@@ -128,6 +134,40 @@ test('仅试发服务端预览，重复请求及重启不重复试发，当天 0
   assert.deepEqual(f.calls.map(c=>c.text),[...preview.messages,...preview.messages]);
 });
 
+test('已有旧版试发回执时，新总表当天可试发一次，恢复旧版不重发，次日定时照常', async t=>{
+  const f=await fixture(t);
+  await f.bind();
+  const send=()=>f.post('sendNow',{group:bindInfo.group});
+  const old=f.service().preview();
+  f.app.db.prepare("INSERT INTO ff_parts_reminder_trials(day,version,state,items,sent,batches) VALUES(?,?,'sent',2,2,2)")
+    .run(old.day,old.version);
+  assert.equal((await send()).status,409);
+  f.at('2026-12-23T01:00:00Z');
+  await f.service().tick();
+  const next=replaceParts(f,old.day);
+  assert.equal(next.lastTrial.version,old.version);
+  const responses=await Promise.all([send(),send()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.equal(next.trialUsed,false);
+  await f.app.restart();
+  assert.equal(f.service().preview().trialUsed,true);
+  assert.equal((await send()).status,409);
+  const restore=version=>f.app.db.prepare("UPDATE fulfillment_active SET version=? WHERE slot='parts'").run(version);
+  restore(old.version);
+  assert.equal(f.service().preview().trialUsed,true);
+  assert.equal(f.service().preview().lastTrial.version,next.version);
+  assert.equal((await send()).status,409);
+  restore(next.version);
+  await f.service().tick();
+  assert.deepEqual(f.calls.map(c=>c.text),[...old.messages,...next.messages]);
+  f.at('2026-12-24T01:00:00Z');
+  const tomorrow=f.service().preview();
+  assert.equal(tomorrow.trialUsed,false);
+  await f.service().tick();
+  await f.service().tick();
+  assert.deepEqual(f.calls.map(c=>c.text),[...old.messages,...next.messages,...tomorrow.messages]);
+});
+
 test('试发回执不明时停止后续批次，阻止重复试发但保留当日定时任务', async t=>{
   const f=await fixture(t);
   await f.bind();
@@ -137,6 +177,8 @@ test('试发回执不明时停止后续批次，阻止重复试发但保留当�
   const {lastTrial,last}=f.service().preview();
   assert.deepEqual([lastTrial.state,lastTrial.sent,lastTrial.batches],['unconfirmed',0,2]);
   assert.equal(last,null);
+  assert.equal((await send()).status,409);
+  assert.equal(replaceParts(f,lastTrial.day).trialUsed,true);
   assert.equal((await send()).status,409);
   assert.equal(f.calls.length,1);
   f.at('2026-12-23T01:00:00Z');

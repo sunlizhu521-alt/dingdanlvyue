@@ -33,7 +33,7 @@ export default function PartsReminders({ revision }) {
   if (error) return <ErrorNotice error={error}/>;
   if (!data || loading) return <Loading/>;
   const { last, lastTrial } = data;
-  const record = run => run ? [run.day, stateLabels[run.state], run.items + ' 行', '已确认 ' + run.sent + '/' + run.batches + ' 条'].join('　') : '暂无记录';
+  const record = run => run ? [run.day, run.version && 'V' + run.version, stateLabels[run.state], run.items + ' 行', '已确认 ' + run.sent + '/' + run.batches + ' 条'].filter(Boolean).join('　') : '暂无记录';
   return <div className="ff-stack ff-ding">
     <ErrorNotice error={failure}/><Notice>{notice}</Notice>
     <section className="ff-card">
@@ -73,10 +73,10 @@ export default function PartsReminders({ revision }) {
       {data.messages.map((msg,i)=><pre key={i}>{msg}</pre>)}
       {!data.count && <p>当前没有需要提醒的配件需求。</p>}
       <small>「否」和空白计入未安排。已安排后，单箱长、宽、高均大于零才算备好。全部待办均计入汇总，日期只用于统计逾期、7 天内到期和预计延期。预计延期可与到期情况重叠。</small>
-      {data.enabled && data.count > 0 && lastTrial?.day !== data.day && (!step || step === 'sendNow') &&
+      {data.enabled && data.count > 0 && data.trialUsed === false && (!step || step === 'sendNow') &&
         <div className="ff-section">
           {step === 'sendNow' ? <>
-            <p>确认向「{data.group}」试发以上 {data.messages.length} 条汇总？试发不影响每天 09:00 的定时提醒。</p>
+            <p>确认向「{data.group}」试发 V{data.version} 的 {data.messages.length} 条汇总？同一版本每天限试发一次，不影响每天 09:00 的定时提醒。</p>
             <div className="ff-toolbar">
               <button disabled={busy} onClick={()=>change('')}>取消发送</button>
               <button className="primary" disabled={busy} onClick={()=>submit('sendNow',{day:data.day,version:data.version})}>
