@@ -143,6 +143,86 @@ test('履约全量覆盖、失败回滚、历史恢复、原件字节及权限�
   assert.equal(state.changed, 3);
 });
 
+test('2B 预览互不覆盖，混项目、越权、错版本和过期预览均不可改写文件', async t => {
+  const { user, send, db, state } = await fixture(t);
+  const preview = async (ids, fields = {}, status = 200) => {
+    const bytes = await excel(['进度', ['采购订单号','物料编码','生产进度','项目编号','项目名称'],
+      ...ids.map(id => ['PO'+id,'001','生产中',id,''])]);
+    const form = new FormData();
+    for (const [k,v] of Object.entries(fields)) form.set(k,v);
+    form.set('file', new Blob([bytes]), '进度.xlsx');
+    return send('/b2b/preview', form, status);
+  };
+  const apply = (draft,status) => send('/b2b/apply', {token:draft.token}, status);
+  const list = async () => (await send('/')).slots.find(s=>s.id==='b2b');
+  await preview([''], {}, 422);
+  await preview(['01','02'], {}, 422);
+  await preview(['01'], {projectId:'02'}, 422);
+  const one = await preview(['01'], {projectName:'云舟'});
+  const two = await preview(['02'], {projectName:'云舟'});
+  assert.equal((await list()).projects.length,0);
+  user.grants.upload = [];
+  await apply(one,403);
+  user.grants.upload = ['b2b'];
+  const a = await apply(one);
+  await apply(one,409);
+  const b = await apply(two);
+  assert.equal((await list()).projects.length,2);
+  assert.equal((await list()).current.id,undefined);
+  await preview(['01'],{},409);
+  await preview([''],{projectName:'云舟'},422);
+  const target = { fileId:a.fileId, revision:1 };
+  await preview(['02'],target,422);
+  await preview(['01'],{...target, revision:0},409);
+  const pending = await preview(['01'],target);
+  await send('/b2b/history?fileId='+a.fileId,null,403);
+  await send('/b2b/delete',target,403);
+  await send('/b2b/restore',{ ...target, versionId:a.versionId },403);
+  Object.assign(user.grants,{delete:['b2b'],restore:['b2b']});
+  assert.deepEqual((await send('/b2b/history')).versions,[]);
+  await send('/b2b/restore',{revision:0,versionId:a.versionId},404);
+  await send('/b2b/restore',{...target,versionId:b.versionId},404);
+  await send('/b2b/delete',{fileId:a.fileId},409);
+  state.stop = true;
+  await send('/b2b/delete',target,409);
+  assert.equal(readFiles(db).b2b.length,2);
+  state.stop = false;
+  await send('/b2b/delete',target);
+  await send('/b2b/delete',target,409);
+  await apply(pending,409);
+  assert.deepEqual(readFiles(db).b2b.map(r=>r.po),['PO02']);
+  const again = await apply(await preview(['01']));
+  assert.equal(again.fileId,a.fileId);
+  assert.notEqual(again.versionId,a.versionId);
+  assert.deepEqual((await send('/b2b/history?fileId='+a.fileId)).versions.map(v=>v.id),[again.versionId,a.versionId]);
+  await send('/b2b/restore',{...target,versionId:a.versionId},409);
+  assert.equal((await list()).projects.length,2);
+});
+
+test('2B 按名称先存项目，补编号后只能显式替换，采购订单变动后须重新核对预览', async t => {
+  const { send, db } = await fixture(t);
+  const form = new FormData();
+  const bytes = await excel(['进度',['采购订单号','物料编码','生产进度'],['PO1','001','分批交付']]);
+  form.set('file', new Blob([bytes]), '进度.xlsx');
+  form.set('projectName','青禾');
+  const first = await send('/b2b/preview',form);
+  const {fileId} = await send('/b2b/apply',{token:first.token});
+  form.delete('projectName');
+  form.set('fileId',fileId);
+  form.set('revision',1);
+  const pending = await send('/b2b/preview',form);
+  seedFiles(db,{orders:[{po:'PO1',code:'001',department:'2B',projectName:'青禾',projectId:'T01'}]});
+  await send('/b2b/apply',{token:pending.token},409);
+  const next = await send('/b2b/preview',form);
+  assert.equal(next.project.projectId,'T01');
+  form.delete('fileId');
+  form.delete('revision');
+  await send('/b2b/preview',form,409);
+  await send('/b2b/apply',{token:next.token});
+  const files = (await send('/')).slots.find(s=>s.id==='b2b').projects;
+  assert.deepEqual(files.map(p=>[p.fileId,p.projectId,p.current.revision]),[[fileId,'T01',2]]);
+});
+
 test('维度表单向同步跳过重复内容，手工版本冲突需确认，空来源与失败不覆盖', async t => {
   const { db, send, user } = await fixture(t);
   await send('/sync', {}, 403);

@@ -56,6 +56,9 @@ const purchase = {
 };
 const owner = '跟单人|跟单人员|实际跟单人|跟单员|跟单人姓名|跟单负责人';
 const note = '备注|说明';
+const project = {
+  projectId: '项目编号|项目编码|2B项目编号|项目代码', projectName: '项目名称|2B项目名称|项目',
+};
 const progress = {
   ...purchase, production: '生产进度|生产状态|生产阶段|生产情况',
   unprepared: '已下单未备料未生产|未备料未生产', prepared: '已备料未生产',
@@ -74,7 +77,7 @@ const fields = {
   orders: {
     ...purchase, po: purchase.po + '|单据编号|单据号', qty: '采购数量|订单数量|订购数量|数量',
     supplier: '供应商名称|供应商|供货方|供货方名称|供应商.名称', department: '需求部门|需求部门名称|部门|部门名称|采购部门',
-    projectId: '项目编号|项目编码|2B项目编号|项目代码', projectName: '项目名称|2B项目名称|项目',
+    ...project,
     due: '采购订单交期|采购交期|交货日期|交货时间|计划交货日期|要求交货日期|约定交货日期|交期|交付日期',
     buyer: '采购下单人|采购员|采购人员|下单人', closed: '行关闭状态|关闭状态|是否关闭|是否结案|订单状态|行状态',
   },
@@ -89,7 +92,7 @@ const fields = {
     qty: '实收数量|入库数量|交付数量|数量', receipt: '收料通知单号|收料通知单编号|收料单号',
     receiptLine: '收料通知单行号|收料通知单分录行号|收料单行号',
   },
-  stock: { ...progress, owner }, electric: progress, b2b: progress,
+  stock: { ...progress, owner }, electric: progress, b2b: { ...progress, ...project },
   assignments: { org: purchase.org, po: purchase.po, owner },
   parts: {
     ...purchase, po: '备货OA|需求单号|需求单编号|需求编号|OA流程号|OA流程编号|流程编号|流程号|申请单号|表单编号|单据编号',

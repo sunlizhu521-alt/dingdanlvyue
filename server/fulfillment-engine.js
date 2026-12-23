@@ -173,8 +173,36 @@ function deliveries(rows, files, lookup, today, issue) {
   }
 }
 
+export function progressProjectKey(project) {
+  const id = norm(project?.projectId), name = norm(project?.projectName);
+  return id ? 'id:' + id : name ? 'name:' + name : '';
+}
+
+// A name-only file can follow a newly supplied ID only while that name is unique.
+function progressScope(rows, entries) {
+  const known = rows.filter(r => r.scene === 'b2b' && !r.projectPending);
+  const excluded = new Map();
+  for (const entry of entries) {
+    if (entry.fileProject) known.push(entry.fileProject);
+    if (entry.excludedProjects?.length && !excluded.has(entry.excludedProjects)) {
+      excluded.set(entry.excludedProjects, new Set());
+      for (const project of entry.excludedProjects) known.push(project);
+    }
+  }
+  const { projectsByName } = projectDirectory(known);
+  const projectKey = project => {
+    if (clean(project.projectId)) return progressProjectKey(project);
+    const ids = projectsByName.get(norm(project.projectName));
+    if (!ids) return progressProjectKey(project);
+    return ids.size === 1 ? 'id:' + ids.values().next().value : '';
+  };
+  for (const [list, keys] of excluded) for (const project of list) keys.add(projectKey(project));
+  return { projectKey, excluded };
+}
+
 function progress(rows, files, lookup, issue) {
   const byKey = new Map(), assignments = new Map();
+  const scope = files.b2b?.length && progressScope(rows, files.b2b);
   for (const scene of purchasing) {
     for (const entry of files[scene] || []) {
       const matches = lookup(entry).filter(row => row.scene === scene);
@@ -184,6 +212,14 @@ function progress(rows, files, lookup, issue) {
         continue;
       }
       const row = matches[0];
+      if (scene === 'b2b' && (entry.fileProject || entry.excludedProjects?.length)) {
+        const project = scope.projectKey(row);
+        if (scope.excluded.get(entry.excludedProjects)?.has(project)) continue;
+        if (entry.fileProject && (row.projectPending || !project || project !== scope.projectKey(entry.fileProject))) {
+          issue(scene, label, entry, '采购订单项目待确认或与进度表所属项目不一致');
+          continue;
+        }
+      }
       if (entry.borrow) {
         if (!amount(entry.qty) || !compatible(row.unit, entry.unit)) {
           issue(scene, label, entry, '借调数量或单位待核对');
@@ -312,19 +348,21 @@ function dimensions(rows, files) {
   }
 }
 
-function projects(byOrder, manual) {
+function projectDirectory(rows) {
   const projectsByName = new Map(), names = new Map();
-  for (const lines of byOrder.values()) {
-    if (lines[0].scene !== 'b2b') continue;
-    for (const { projectId, projectName } of lines) {
-      if (!projectId || !projectName) continue;
-      if (!projectsByName.has(norm(projectName))) projectsByName.set(norm(projectName), new Set());
-      projectsByName.get(norm(projectName)).add(norm(projectId));
-      names.set(norm(projectId), clean(projectName));
-    }
+  for (const { projectId, projectName } of rows) {
+    if (!clean(projectId) || !clean(projectName)) continue;
+    if (!projectsByName.has(norm(projectName))) projectsByName.set(norm(projectName), new Set());
+    projectsByName.get(norm(projectName)).add(norm(projectId));
+    names.set(norm(projectId), clean(projectName));
   }
-  for (const lines of byOrder.values()) {
-    if (lines[0].scene !== 'b2b') continue;
+  return { projectsByName, names };
+}
+
+function projects(rows, manual) {
+  const b2b = rows.filter(r => r.scene === 'b2b');
+  const { projectsByName, names } = projectDirectory(b2b);
+  for (const lines of group(b2b, row => row.poKey).values()) {
     const chosen = lines.map(r => manual.get(r.key)).find(m => m?.projectId || m?.projectName);
     const ids = unique(lines.map(r => norm(r.sourceProjectId)).filter(Boolean));
     const labels = unique(lines.map(r => clean(r.sourceProjectName)).filter(Boolean));
@@ -348,12 +386,55 @@ function projects(byOrder, manual) {
   }
 }
 
+export function resolveProgressProject(orders, overrides = [], records, hint = {}) {
+  const invalid = message => { throw Object.assign(new Error(message), { status: 422 }); };
+  if (!records?.length) invalid('进度表没有可用明细');
+  const rejected = [];
+  const rows = prepareOrders({ orders }, (scene, source, record) => rejected.push(record));
+  const manual = new Map(overrides.map(m => [m.key, m]));
+  projects(rows, manual);
+  const lookup = orderIndex([...rows, ...rejected]);
+  let projectId = '', projectName = '';
+  function include(project) {
+    if (!compatible(projectId, project.projectId) || !compatible(projectName, project.projectName)) {
+      invalid('进度表包含多个项目或与所选项目不一致，请按项目分别上传');
+    }
+    projectId ||= clean(project.projectId);
+    projectName ||= clean(project.projectName);
+  }
+  for (const record of records) {
+    let matches = lookup(record);
+    if (!matches.length) matches = lookup(record, true);
+    for (const row of matches) {
+      if (row.scene !== 'b2b') invalid('进度表包含非 2B 订单或采购场景有冲突，请核对采购订单');
+      if (row.projectPending) invalid('请先确认采购订单的项目归属，再上传进度表');
+      include(row);
+    }
+    include(record);
+  }
+  include(hint);
+  if (!projectId && !projectName) invalid('无法识别所属项目，请填写项目编号或项目名称');
+  const confirmed = rows.filter(r => r.scene === 'b2b' && !r.projectPending);
+  const { projectsByName, names } = projectDirectory(confirmed);
+  if (!projectId) {
+    const ids = projectsByName.get(norm(projectName));
+    if (ids?.size > 1) invalid('项目重名，请填写项目编号');
+    if (ids?.size) projectId = ids.values().next().value;
+  }
+  include({ projectName: names.get(norm(projectId)) });
+  if (projectId && confirmed.some(row => same(projectId, row.projectId)
+      && !compatible(projectName, row.sourceProjectName) && !progressProjectKey(manual.get(row.key)))) {
+    invalid('采购订单中同一项目编号对应多个项目名称，请核对');
+  }
+  if (projectId.length > 160 || projectName.length > 160) invalid('项目编号和名称分别不能超过 160 个字');
+  return { projectId, projectName };
+}
+
 function assign(rows, users, electricId, manual, history, today) {
   const people = users.filter(u => u.role === 'staff' && u.enabled !== false && u.active !== false);
   const past = group(history, event => event.key);
   for (const events of past.values()) events.sort((a, b) => a.date.localeCompare(b.date));
   const byOrder = group(rows, row => row.poKey);
-  projects(byOrder, manual);
   for (const lines of byOrder.values()) {
     const scene = lines[0].scene;
     const candidates = people.filter(p => p.scenes.includes(scene));
@@ -397,12 +478,14 @@ export function buildFulfillment({ files = {}, users = [], electricId, overrides
     doc: record.doc, line: record.line, qty: record.qty, department: record.department, projectId: record.projectId,
     projectName: record.projectName, sourceSheet: record.sourceSheet, sourceRow: record.sourceRow, issue: message });
   const rows = prepareOrders(files, issue);
+  const manual = new Map(overrides.map(m => [m.key, m]));
+  projects(rows, manual);
   const lookup = orderIndex(rows);
   deliveries(rows, files, lookup, today, issue);
   progress(rows, files, lookup, issue);
   rows.push(...partRows(files.parts, issue, today));
   dimensions(rows, files);
-  assign(rows, users, electricId, new Map(overrides.map(m => [m.key, m])), history, today);
+  assign(rows, users, electricId, manual, history, today);
   // Orphan source records are kept out of order counts and only returned after scope checks.
   Object.defineProperty(rows, 'issues', { value: issues });
   return rows;
@@ -432,7 +515,7 @@ function reminders(row, today) {
 
 function projectSummary(rows) {
   const confirmed = rows.filter(r => r.scene === 'b2b' && !r.projectPending);
-  return [...group(confirmed, r => key(r.projectId ? 'id' : 'name', r.projectId || r.projectName)).values()].map(lines => {
+  return [...group(confirmed, progressProjectKey).values()].map(lines => {
     const orders = [...group(lines, row => row.poKey).values()];
     const received = orders.filter(items => items.every(r => r.qty > 0 && r.toReceive === 0)).length;
     const stored = orders.filter(items => items.every(r => r.qty > 0 && r.stored >= r.qty)).length;

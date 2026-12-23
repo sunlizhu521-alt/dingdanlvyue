@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from '../../auth.js';
 import { fail } from '../../storage.js';
-import { canManageFile, FILE_ACTIONS, SCENES, SLOTS } from '../shared/fulfillment.js';
+import { canManageFile, FILE_ACTIONS, SCENES, SLOTS, supportsFileAction } from '../shared/fulfillment.js';
 
 export function initializeAccess(db) {
   db.exec(`
@@ -38,7 +38,7 @@ export function fulfillmentAccounts(db, adminId, includeUnlinked = false) {
     const scenes = admin ? Object.keys(SCENES) : JSON.parse(row.scenes || '[]');
     const grants = admin ? {
       export: true,
-      ...Object.fromEntries(Object.keys(FILE_ACTIONS).map(key => [key, SLOTS.filter(s => key !== 'sync' || s.dimension).map(s => s.id)])),
+      ...Object.fromEntries(Object.keys(FILE_ACTIONS).map(key => [key, SLOTS.filter(s => supportsFileAction(s, key)).map(s => s.id)])),
     } : JSON.parse(row.grants || '{}');
     return [{ ...row, enabled, active: !!row.active, dedicated: !!row.dedicated, role: admin ? 'admin' : row.role, scenes, grants }];
   });
@@ -68,7 +68,7 @@ export function saveAccess(db, adminId, data, passwordHash) {
   if (enabled && !scenes.length) throw fail(422, '请选择至少一个业务场景');
   const validated = { export: grants.export === true };
   for (const key of Object.keys(FILE_ACTIONS)) {
-    const allowed = SLOTS.filter(s => (key !== 'sync' || s.dimension) && canManageFile({ role, scenes }, s));
+    const allowed = SLOTS.filter(s => supportsFileAction(s, key) && canManageFile({ role, scenes }, s));
     validated[key] = checkedList(grants[key] ?? [], allowed.map(s => s.id));
   }
   let userId = data.id;

@@ -82,9 +82,9 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
   const accounts = () => fulfillmentAccounts(db, adminUserId);
   const settings = () => db.prepare('SELECT electric_id AS electricId,revision FROM ff_settings').get();
   const history = () => db.prepare('SELECT line_key AS key,day AS date,owner AS ownerId FROM ff_history ORDER BY day').all();
+  const overrides = () => db.prepare('SELECT * FROM ff_decisions').all().map(v => ({ key: v.line_key, ...JSON.parse(v.value) }));
   function build(files = readFiles(db, true)) {
-    return buildFulfillment({ files, users: accounts(), ...settings(), today: today(), history: history(),
-      overrides: db.prepare('SELECT * FROM ff_decisions').all().map(v => ({ key: v.line_key, ...JSON.parse(v.value) })) });
+    return buildFulfillment({ files, users: accounts(), ...settings(), today: today(), history: history(), overrides: overrides() });
   }
   function checkRevision(req) {
     if (req.body.revision !== settings().revision) throw fail(409, '数据已更新，请刷新并重新确认。');
@@ -136,8 +136,9 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
     return counts;
   }
   router.use((req, _res, next) => { req.viewer = getViewer(req.user.id); next(); });
-  router.use('/files', createFileRouter(db, { getViewer, previewImpact, syncSource, onChange: (req, versions, action) => {
-    changed(req, action, versions.map(v => SLOTS.find(s => s.id === v.slot).label + ' V' + v.versionId).join('、'));
+  router.use('/files', createFileRouter(db, { getViewer, previewImpact, syncSource, overrides, onChange: (req, versions, action) => {
+    changed(req, action, versions.map(v => [SLOTS.find(s => s.id === v.slot).label, v.project?.projectId,
+      v.project?.projectName, 'V' + v.versionId].filter(Boolean).join(' ')).join('、'));
   }}));
   router.get('/dashboard', (req, res) => {
     const viewer = req.viewer;

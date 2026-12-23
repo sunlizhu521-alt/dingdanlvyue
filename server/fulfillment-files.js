@@ -2,11 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import { MAX_UPLOAD_BYTES } from '../../../shared/constants.js';
-import { SLOTS, canManageFile } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, SLOTS, canManageFile, supportsFileAction } from '../shared/fulfillment.js';
 import { transaction, audit } from '../../db.js';
 import { fail } from '../../storage.js';
 import { beijingDate } from '../../payment-dates.js';
 import { parseUpload } from './fulfillment-parse.js';
+import { progressProjectKey } from './fulfillment-engine.js';
+import { initializeProjects, projectFiles, readProjects, planProject, saveProject,
+  projectHistory, changeProjectVersion } from './fulfillment-project-files.js';
 
 // Deliberately isolated from financial file slots, drafts and version pointers.
 export function initializeFiles(db) {
@@ -25,6 +28,7 @@ export function initializeFiles(db) {
       UNIQUE(user_id,slot,source)
     );
   `);
+  initializeProjects(db);
 }
 
 export function readFiles(db, dashboard = false) {
@@ -42,6 +46,7 @@ export function readFiles(db, dashboard = false) {
         FROM json_each((SELECT rows_json FROM fulfillment_versions WHERE id=?))`).all(version);
     } else result[slot] = JSON.parse(read.get(version).rows_json);
   }
+  readProjects(db, result);
   return result;
 }
 
@@ -49,11 +54,12 @@ function activate(db, slot, version) {
   db.prepare(`INSERT INTO fulfillment_active(slot,version,revision) VALUES (?,?,1)
     ON CONFLICT(slot) DO UPDATE SET version=excluded.version, revision=revision+1`).run(slot, version);
 }
-function save(db, { slot, source, filename, content, rows_json, count }, author, day) {
+function save(db, { slot, source, filename, content, rows_json, count }, author, day, plan) {
   const version = db.prepare(`INSERT INTO fulfillment_versions
     (slot,source,filename,content,rows_json,count,author,day) VALUES (?,?,?,?,?,?,?,?)`)
     .run(slot, source, filename, content, rows_json, count ?? JSON.parse(rows_json).length, author, day).lastInsertRowid;
-  activate(db, slot, version);
+  if (plan) saveProject(db, plan, version);
+  else activate(db, slot, version);
   return version;
 }
 export function seedFiles(db, files, today = beijingDate()) {
@@ -83,7 +89,7 @@ export function importInitialDimension(db, slot, rows) {
 
 const versionSummary = 'v.id, v.day, v.filename, v.author, v.count, v.source, (v.content IS NOT NULL) AS original';
 const permitted = (user, slot, action) => canManageFile(user, slot) &&
-  (user.role === 'admin' || user.grants?.[action]?.includes(slot.id)) && (action !== 'sync' || slot.dimension);
+  (user.role === 'admin' || user.grants?.[action]?.includes(slot.id)) && supportsFileAction(slot, action);
 function check(viewer, slotId, action) {
   const slot = SLOTS.find(s => s.id === slotId);
   if (!slot || !permitted(viewer, slot, action)) throw fail(403, '缺少文件操作权限或完整业务范围');
@@ -97,13 +103,16 @@ function log(db, req, action, slot, version) {
   audit(db, { actor: req.viewer, kind: 'operation', action, target: slot, outcome: 'success',
     details: { version }, status: 200, path: req.originalUrl.split('?')[0], method: req.method, ip: req.ip });
 }
-function stage(db, user, slot, rows, source, filename, content = null) {
+function stage(db, user, slot, rows, source, filename, content = null, plan) {
   const token = randomUUID();
-  const previous = current(db, slot);
+  const previous = plan?.previous || current(db, slot);
+  // Give each project's preview its own draft, even in two tabs of the same account.
+  const draftSource = plan ? '上传:' + progressProjectKey(plan.project) : source;
+  const payload = plan ? { project:plan.project, fileId:plan.fileId, replacing:plan.replacing, rows } : rows;
   db.prepare('DELETE FROM fulfillment_drafts WHERE expires <= ?').run(Date.now());
   db.prepare(`INSERT OR REPLACE INTO fulfillment_drafts
     (token,user_id,slot,revision,source,filename,content,rows_json,expires) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run(token, user.id, slot, previous.revision, source, filename, content, JSON.stringify(rows), Date.now() + 30 * 60 * 1000);
+    .run(token, user.id, slot, previous.revision, draftSource, filename, content, JSON.stringify(payload), Date.now() + 30 * 60 * 1000);
   return { token, slot, filename, previous, count: rows.length };
 }
 
@@ -127,22 +136,28 @@ function compareCoverage(db, previous, rows) {
 }
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 0 } }).single('file');
+const projectUpload = multer({ storage: multer.memoryStorage(), limits: {
+  fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 4, fieldSize: 1024,
+} }).single('file');
 
-export function createFileRouter(db, { onChange, getViewer, syncSource, previewImpact } = {}) {
+export function createFileRouter(db, { onChange, getViewer, syncSource, previewImpact, overrides = () => [] } = {}) {
   initializeFiles(db);
   const router = Router();
   const refresh = req => { req.viewer = getViewer(req.viewer.id); };
   router.get('/', (req, res) => {
     const slots = SLOTS.flatMap(slot => {
-      const actions = ['upload', 'restore', 'download', 'sync'].filter(a => permitted(req.viewer, slot, a));
-      return actions.length ? [{ ...slot, actions, current: current(db, slot.id) }] : [];
+      const actions = Object.keys(FILE_ACTIONS).filter(a => permitted(req.viewer, slot, a));
+      if (!actions.length) return [];
+      const item = { ...slot, actions, current: current(db, slot.id) };
+      if (slot.id === 'b2b') item.projects = projectFiles(db);
+      return [item];
     });
     res.json({ slots, syncAvailable: Boolean(syncSource) });
   });
 
   router.post('/:slot/preview', (req, res, next) => {
     check(req.viewer, req.params.slot, 'upload');
-    upload(req, res, next);
+    (req.params.slot === 'b2b' ? projectUpload : upload)(req, res, next);
   }, async (req, res) => {
     if (!req.file) throw fail(422, '请先选择一个 Excel 文件');
     const { slot } = req.params;
@@ -154,10 +169,11 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
     refresh(req);
     check(req.viewer, slot, 'upload');
     const dimension = SLOTS.find(s => s.id === slot).dimension;
-    const impact = dimension ? null : previewImpact?.(slot, rows, req.viewer);
-    const draft = stage(db, req.viewer, slot, rows, '上传', filename, req.file.buffer);
+    const plan = slot === 'b2b' ? planProject(db, rows, req.body, overrides()) : null;
+    const impact = dimension || plan ? null : previewImpact?.(slot, rows, req.viewer);
+    const draft = stage(db, req.viewer, slot, rows, '上传', filename, req.file.buffer, plan);
     const coverage = dimension ? {} : compareCoverage(db, draft.previous, rows);
-    res.json({ ...draft, ...details, ...coverage, impact });
+    res.json({ ...draft, ...details, ...coverage, ...plan, impact });
   });
 
   router.post('/sync', async (req, res) => {
@@ -206,20 +222,34 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
     return transaction(db, () => {
       refresh(req);
       const changed = [];
+      let action = singleSlot ? '全量替换文件' : '同步维度表';
       for (const token of tokens) {
         const draft = db.prepare('SELECT * FROM fulfillment_drafts WHERE token=? AND user_id=? AND expires>?')
           .get(token, req.viewer.id, Date.now());
-        if (!draft || (singleSlot ? draft.slot !== singleSlot || draft.source !== '上传' : draft.source !== '同步')) {
+        const projectDraft = singleSlot === 'b2b' && draft?.source.startsWith('上传:');
+        if (!draft || (singleSlot ? draft.slot !== singleSlot || (!projectDraft && draft.source !== '上传') : draft.source !== '同步')) {
           throw fail(409, '预览已失效，请重新预览');
         }
         check(req.viewer, draft.slot, singleSlot ? 'upload' : 'sync');
-        if (current(db, draft.slot).revision !== draft.revision) throw fail(409, '文件版本已变化，请重新预览');
-        const versionId = save(db, draft, req.viewer.username, beijingDate());
-        changed.push({ slot: draft.slot, versionId });
+        let plan;
+        if (draft.slot === 'b2b') {
+          if (!projectDraft) throw fail(409, '请按项目重新预览进度表');
+          const { project, fileId, replacing, rows } = JSON.parse(draft.rows_json);
+          plan = planProject(db, rows, replacing ? { fileId, revision:draft.revision } : project, overrides());
+          if (plan.previous.revision !== draft.revision || plan.fileId !== fileId ||
+              progressProjectKey(plan.project) !== progressProjectKey(project)) throw fail(409, '项目已变化，请重新预览');
+          draft.rows_json = JSON.stringify(rows);
+          draft.source = '上传';
+          action = replacing ? '替换项目文件' : '新增项目文件';
+        } else if (current(db, draft.slot).revision !== draft.revision) throw fail(409, '文件版本已变化，请重新预览');
+        const versionId = save(db, draft, req.viewer.username, beijingDate(), plan);
+        const item = { slot: draft.slot, versionId };
+        if (plan) Object.assign(item, { fileId: plan.fileId || versionId, project:plan.project });
+        changed.push(item);
         db.prepare('DELETE FROM fulfillment_drafts WHERE token=?').run(token);
-        log(db, req, singleSlot ? '履约文件全量更新' : '履约维度表同步', draft.slot, versionId);
+        log(db, req, plan ? action : singleSlot ? '履约文件全量更新' : '履约维度表同步', draft.slot, versionId);
       }
-      onChange(req, changed, singleSlot ? '全量替换文件' : '同步维度表');
+      onChange(req, changed, action);
       return changed;
     });
   }
@@ -229,15 +259,35 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
   router.get('/:slot/history', (req, res) => {
     const slot = SLOTS.find(s => s.id === req.params.slot);
     if (!slot || !['restore', 'download'].some(a => permitted(req.viewer, slot, a))) throw fail(403, '无权查看该文件的历史版本');
-    const versions = db.prepare(`SELECT ${versionSummary} FROM fulfillment_versions v WHERE slot=? ORDER BY v.id DESC`).all(slot.id);
+    if (slot.id === 'b2b' && req.query.fileId !== undefined) {
+      return res.json(projectHistory(db, Number(req.query.fileId), versionSummary));
+    }
+    const versions = db.prepare(`SELECT ${versionSummary} FROM fulfillment_versions v WHERE slot=?
+      AND NOT EXISTS(SELECT 1 FROM ff_project_versions p WHERE p.version=v.id) ORDER BY v.id DESC`).all(slot.id);
     res.json({ versions, current: current(db, slot.id) });
   });
+  for (const action of ['delete', 'restore']) {
+    router.post('/b2b/' + action, (req, res) => {
+      const remove = action === 'delete';
+      const current = transaction(db, () => {
+        refresh(req);
+        check(req.viewer, 'b2b', action);
+        const item = changeProjectVersion(db, req.body || {}, remove);
+        const label = remove ? '删除项目文件' : '恢复项目文件';
+        log(db, req, label, 'b2b', item.versionId);
+        onChange(req, [item], label);
+        return projectFiles(db).find(p => p.fileId === item.fileId).current;
+      });
+      res.json({ current });
+    });
+  }
   router.post('/:slot/restore', (req, res) => {
     const { slot } = req.params;
     const { versionId, revision } = req.body || {};
     transaction(db, () => {
       refresh(req);
       check(req.viewer, slot, 'restore');
+      if (slot === 'b2b') throw fail(409, '请从项目文件历史中恢复');
       if (current(db, slot).revision !== revision) throw fail(409, '版本已变化，请刷新后重试');
       if (!Number.isSafeInteger(versionId) || !db.prepare('SELECT 1 FROM fulfillment_versions WHERE id=? AND slot=?').get(versionId, slot)) {
         throw fail(404, '该版本不存在');

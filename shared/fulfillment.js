@@ -16,7 +16,11 @@ export const SLOTS = [
   ['warehouseMap', '领星&金蝶仓库对照'], ['domestic', '国内商品资料'],
   ['reserve', '备用'], ['reserve3', '备用3'],
 ].map(([id, label, scenes]) => ({ id, label, scenes: scenes || Object.keys(SCENES), dimension: !scenes }));
-export const FILE_ACTIONS = { upload: '上传替换', download: '下载原件', restore: '版本恢复', sync: '一键同步' };
+export const FILE_ACTIONS = { upload: '上传替换', download: '下载原件', restore: '版本恢复', sync: '一键同步', delete: '删除文件' };
+export function supportsFileAction(slot, action) {
+  if (action === 'delete') return slot.id === 'b2b';
+  return action !== 'sync' || slot.dimension;
+}
 export const ROLES = { admin: '超级管理员', manager: '负责人', staff: '跟单人员' };
 export function canManageFile(person, slot) {
   return person.role === 'admin' || (person.role === 'manager' && slot.scenes.every(scene => person.scenes.includes(scene)));

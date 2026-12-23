@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ROLES, SCENES } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, ROLES, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
@@ -76,7 +76,9 @@ function reviews({ rows, issues = [] }) {
 export default function Fulfillment({ user, onLogout, onPassword, loggingOut, sessionError }) {
   const [version, setVersion] = useState(0);
   const [location, setLocation] = useState(() => {
-    const batch = new URLSearchParams(window.location.search).get('parts');
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('files') === 'b2b') return { page:'files', projectFiles:true };
+    const batch = params.get('parts');
     return Object.hasOwn(batches, batch) ? { page: 'parts', batch } : {};
   });
   const [expanded, setExpanded] = useState(false);
@@ -91,7 +93,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
   };
   const viewer = !error && data?.viewer;
   const personal = viewer?.role === 'staff';
-  const files = ['upload', 'restore', 'sync', 'download'].some(g => viewer?.grants[g]?.length);
+  const files = Object.keys(FILE_ACTIONS).some(g => viewer?.grants[g]?.length);
   const groups = viewer ? [
     ['工作台', ['board', 'tasks']],
     ['业务场景', Object.keys(SCENES).filter(k => viewer.scenes.includes(k))],
@@ -141,7 +143,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
           {page === 'exceptions' && <Exceptions data={data} items={exceptions} reload={reload} loading={loading}/>}
           {page === 'admin' && <FulfillmentAdmin viewer={viewer} onChange={reload}/>}
           {page === 'reminders' && <PartsReminders revision={data.revision}/>}
-          {page === 'files' && <FulfillmentFiles viewer={viewer} onChange={reload}/>}
+          {page === 'files' && <FulfillmentFiles projectFiles={location.projectFiles} onChange={reload} refreshKey={version}/>}
         </>}
     </main>
   </div>;

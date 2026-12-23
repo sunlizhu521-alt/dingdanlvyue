@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFulfillment, viewFulfillment } from '../server/fulfillment-engine.js';
+import { buildFulfillment, progressProjectKey, resolveProgressProject, viewFulfillment } from '../server/fulfillment-engine.js';
 
 const today = '2026-12-22';
 const scenes = ['stock', 'electric', 'b2b', 'parts'];
@@ -180,6 +180,68 @@ test('2B 同单跨组织、中途新增明细、分工表多人与缺失不能�
   assert.equal(view(more, a).rows.length, 0);
   assert.equal(view(more).projects[0].total, 2);
   assert.ok(build({ ...files, assignments: [] }, { overrides }).every(r => !r.conflict));
+});
+
+test('2B 进度预览可以按采购订单、表内项目或手动填写识别，拒绝混项目、重名歧义和非 2B', () => {
+  const first = { projectId: 'P01', projectName: '青禾' };
+  const second = { ...first, projectId: 'P02' };
+  const orders = [order(first), order({ po: 'PO2', ...second }), order({ po: 'PO3' }),
+    order({ po: 'PO4', department: '电控生产部', ...first })];
+  const name = { projectName: '青禾' }, unknown = progress({ po: 'PO5' });
+  assert.deepEqual(resolveProgressProject(orders, [], [progress(name)]), first);
+  assert.deepEqual(resolveProgressProject([orders[0]], [], [unknown], name), first);
+  assert.deepEqual(resolveProgressProject(orders, [], [unknown], { projectId: 'P02' }), second);
+  assert.deepEqual(resolveProgressProject([], [], [progress(first)]), first);
+  assert.deepEqual(resolveProgressProject([], [], [unknown], name), { projectId: '', ...name });
+  assert.deepEqual(resolveProgressProject([], [], [progress({ projectId: '000' })]), { projectId: '000', projectName: '' });
+  assert.equal(progressProjectKey({ projectId: ' ｐ０１ ' }), progressProjectKey(first));
+  assert.notEqual(progressProjectKey({ projectName: 'P01' }), progressProjectKey(first));
+  assert.equal(progressProjectKey({ projectName: ' ' }), '');
+  for (const [records, hint] of [
+    [[progress(), progress({ po: 'PO2' })]], [[progress()], second], [[progress({ projectName: '其他' })]],
+    [[unknown]], [[unknown], name], [[progress({ po: 'PO3' })], first], [[progress({ po: 'PO4' })], first],
+    [[unknown], { projectId: 'P02', projectName: '其他' }], [[], first],
+  ]) assert.throws(() => resolveProgressProject(orders, [], records, hint), { status: 422 });
+  assert.throws(() => resolveProgressProject([], [], [progress(first), progress(second)]), { status: 422 });
+  const conflicting = [orders[0], order({ ...first, po: 'PO2', projectName: '其他' })];
+  assert.throws(() => resolveProgressProject(conflicting, [], [progress(), progress({ po: 'PO2' })]), { status: 422 });
+  const limit = '青'.repeat(160);
+  assert.equal(resolveProgressProject([], [], [progress({ projectName: limit })]).projectName, limit);
+  assert.throws(() => resolveProgressProject([], [], [progress({ projectId: limit + '1' })]), { status: 422 });
+});
+
+test('2B 先按人工确认项目匹配进度，项目待确认或转到同名其他项目时不沿用原文件', () => {
+  const first = { projectId: 'P01', projectName: '青禾' };
+  const second = { ...first, projectId: 'P02' };
+  const orders = [order({ department: '2B' })];
+  const entry = progress({ fileProject: first, production: '装配中', shipped: 0 });
+  const files = { orders, stock: [], b2b: [entry], assignments: [{ po: 'PO1', owner: '甲' }] };
+  const [pending] = build(files);
+  assert.equal(pending.reported, false);
+  assert.throws(() => resolveProgressProject(orders, [], [progress()], first), { status: 422 });
+  const overrides = [{ key: pending.key, ...first, sourceProjectId: '', sourceProjectName: '' }];
+  assert.deepEqual(resolveProgressProject(orders, overrides, [progress()]), first);
+  const [active] = build(files, { overrides });
+  assert.deepEqual([active.reported, active.production, active.shipped], [true, '装配中', 0]);
+  const moved = build({ ...files, orders: [order(second)] });
+  assert.deepEqual([moved[0].reported, moved[0].shipped, moved[0].owner], [false, null, '甲']);
+  assert.equal(moved.issues.length, 1);
+  assert.throws(() => resolveProgressProject([order(second)], overrides, [progress()], first), { status: 422 });
+});
+
+test('2B 已接替项目删除后不回退总表，其他同名项目不受影响，缺号只在名称唯一时匹配', () => {
+  const first = { projectId: 'P01', projectName: '青禾' };
+  const orders = [order(first), order({ po: 'PO2', ...first, projectId: 'P02' })];
+  const files = { orders, stock: [] };
+  const legacy = orders.map(({ po }) => progress({ po, production: '总表', excludedProjects: [first] }));
+  const replacement = progress({ production: '新表', fileProject: first });
+  const active = build({ ...files, b2b: [...legacy, replacement] });
+  assert.deepEqual(active.map(r => r.production), ['新表', '总表']);
+  assert.deepEqual(active.issues, []);
+  assert.deepEqual(build({ ...files, b2b: legacy }).map(r => r.reported), [false, true]);
+  const b2b = [progress({ fileProject: { projectName: '青禾' }, production: '缺号表' })];
+  assert.equal(build({ ...files, b2b })[0].reported, false);
+  assert.equal(build({ ...files, orders: [orders[0]], b2b })[0].production, '缺号表');
 });
 
 test('配件仅按需求表状态与跟单人处理，空日期不推算预警，状态冲突去重待核对', () => {

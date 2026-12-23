@@ -214,6 +214,78 @@ test('全量上传常规履约总表、处理冲突并恢复，分工预览只�
   assert.match(logs[1].detail,/林悦/);
 });
 
+test('2B 同名进度表按项目独立保存、替换、删除和恢复，保留分工及其他项目的旧表进度',async t=>{
+  const {f,get,post,board,login,admin}=await fixture(t);
+  const manager=await login('manager');
+  const slot=async session=>(await get('files',session)).data.slots.find(s=>s.id==='b2b');
+  const legacy=(await slot(admin)).current;
+  assert.ok(legacy.id);
+  const upload=async (rows,projectId,projectName,target)=>{
+    const raw=await excel(['进度',['采购订单号','物料编码','生产进度','已发货数量'],...rows]);
+    const form=new FormData();
+    form.append('file',new Blob([raw]),'进度.xlsx');
+    if(target) {
+      form.append('fileId',target.fileId);
+      form.append('revision',target.current.revision);
+    }
+    const preview=await f.request('/fulfillment/files/b2b/preview',{session:manager,method:'POST',form});
+    assert.equal(preview.status,200,preview.data?.error);
+    const {project,replacing,token}=preview.data;
+    assert.deepEqual([project?.projectId,project?.projectName,replacing],[projectId,projectName,!!target]);
+    const result=await post('files/b2b/apply',manager,{token});
+    assert.equal(result.status,200,result.data?.error);
+    return {raw,id:result.data.versionId};
+  };
+  const first=await upload([['PO-2301','WL-1002','待发货',0],['PO-2302','WL-1007','首批',12]],'P01','海岳');
+  const second=await upload([['PO-2311','WL-1002','分批交付',68]],'P02','云舟');
+  const files=await slot(admin);
+  assert.equal(files.projects.length,2);
+  const a=files.projects.find(p=>p.projectId==='P01'), b=files.projects.find(p=>p.projectId==='P02');
+  assert.notEqual(a.fileId,b.fileId);
+  assert.deepEqual([a.current.id,b.current.id],[first.id,second.id]);
+  const checkBoard=async (session,order1,order2)=>{
+    const {rows}=await board(session);
+    const progress=po=>{
+      const r=rows.find(r=>r.po===po);
+      return [r.ownerId,r.reported,r.production,r.shipped];
+    };
+    assert.deepEqual(progress('PO-2301'),['demo-lin',...order1]);
+    assert.deepEqual(progress('PO-2302'),['demo-xu',...order2]);
+    assert.deepEqual(progress('PO-2311'),['demo-lin',true,'分批交付',68]);
+    // 旧表中 P05 也叫云舟，不能随 P02 一起被覆盖。
+    assert.deepEqual(progress('PO-2341'),['demo-lin',true,'生产完成',100]);
+  };
+  const missing=[false,'本次未填报',null];
+  await checkBoard(manager,[true,'待发货',0],[true,'首批',12]);
+  const replacement=await upload([['PO-2301','WL-1002','已发运',83]],'P01','海岳',a);
+  await checkBoard(manager,[true,'已发运',83],missing);
+  const current=(await slot(admin)).projects.find(p=>p.fileId===a.fileId).current;
+  assert.equal(current.id,replacement.id);
+  const remove={fileId:a.fileId,revision:current.revision};
+  assert.equal((await post('files/b2b/delete',manager,remove)).status,403);
+  const grant=async slots=>post('admin/accounts',admin,{revision:(await board(admin)).revision,
+    id:'demo-manager',role:'manager',enabled:true,scenes:['b2b'],grants:{upload:['b2b','assignments'],delete:slots,export:true}});
+  assert.equal((await grant(['assignments'])).status,422);
+  assert.equal((await grant(['b2b'])).status,200);
+  assert.equal((await post('files/b2b/delete',manager,remove)).status,200);
+  await f.restart();
+  const restarted=await login('admin');
+  await checkBoard(restarted,missing,missing);
+  const after=await slot(restarted);
+  assert.deepEqual(after.current,legacy);
+  assert.deepEqual(after.projects.find(p=>p.fileId===b.fileId),b);
+  const deleted=after.projects.find(p=>p.fileId===a.fileId);
+  assert.ok(!deleted.current.id);
+  const history=await get('files/b2b/history?fileId='+a.fileId,restarted);
+  assert.deepEqual(history.data.versions.map(v=>v.id),[replacement.id,first.id]);
+  for(const {id,raw} of [first,second,replacement]) {
+    assert.deepEqual((await get('files/b2b/'+id+'/download',restarted)).bytes,raw);
+  }
+  const restored=await post('files/b2b/restore',restarted,{fileId:a.fileId,versionId:first.id,revision:deleted.current.revision});
+  assert.equal(restored.status,200,restored.data?.error);
+  await checkBoard(restarted,[true,'待发货',0],[true,'首批',12]);
+});
+
 test('2B 项目人工确认后只计一次，电控固定人员自动交接',async t=>{
   const {post,board,login,admin}=await fixture(t);
   const manager=await login('manager');

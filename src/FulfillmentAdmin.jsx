@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useResource } from '../../../src/api.js';
 import { ErrorNotice, Loading, Modal, Notice, Empty } from '../../../src/components.jsx';
-import { SCENES, ROLES, SLOTS, FILE_ACTIONS, canManageFile } from '../shared/fulfillment.js';
+import { SCENES, ROLES, SLOTS, FILE_ACTIONS, canManageFile, supportsFileAction } from '../shared/fulfillment.js';
 import './fulfillment-admin.css';
 
 const toggle = (arr, value) => arr.includes(value) ? arr.filter(x => x !== value) : [...arr, value];
@@ -16,7 +16,7 @@ function AccountEditor({ person, close, save, busy }) {
     const { id, username, displayName, password, enabled, role, scenes } = values;
     const grants = { export: !!grant.export };
     for (const action of Object.keys(FILE_ACTIONS)) {
-      grants[action] = SLOTS.filter(slot => canManageFile(values, slot) && (action !== 'sync' || slot.dimension) &&
+      grants[action] = SLOTS.filter(slot => canManageFile(values, slot) && supportsFileAction(slot, action) &&
         grant[action]?.includes(slot.id)).map(s => s.id);
     }
     save('accounts', { id, username, displayName, password, enabled, role, scenes, grants }).catch(setError);
@@ -43,7 +43,7 @@ function AccountEditor({ person, close, save, busy }) {
             <tbody>{SLOTS.map(slot => <tr key={slot.id}><td>{slot.label}</td>
               {Object.entries(FILE_ACTIONS).map(([action, name]) => {
                 const allowed = canManageFile(values,slot);
-                return <td key={action}>{action === 'sync' && !slot.dimension ? '—' : <input type="checkbox" disabled={!allowed}
+                return <td key={action}>{!supportsFileAction(slot, action) ? '—' : <input type="checkbox" disabled={!allowed}
                   title={allowed ? name : '需查看' + slot.scenes.map(s => SCENES[s]).join('、')} aria-label={slot.label + name}
                   checked={allowed && !!grant[action]?.includes(slot.id)}
                   onChange={() => patch({grants: {...grant,[action]:toggle(grant[action] || [],slot.id)}})}/>}</td>;
