@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { api, download, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice } from '../../../src/components.jsx';
-import { SCENES, SLOTS } from '../shared/fulfillment.js';
+import { PARTS_HISTORY_LIMIT, SCENES, SLOTS } from '../shared/fulfillment.js';
 import './fulfillment-files.css';
 
 const base = '/fulfillment/files';
@@ -12,7 +12,8 @@ const versionName = data => data?.id ? 'V' + data.id + ' · ' + data.count + ' �
 const impacts = { added: '新增', removed: '移出', transferred: '转交', unassigned: '待分配', conflicts: '分工冲突' };
 
 function Preview({ data, submit, busy }) {
-  const { previous, sheets, slot, impact, count, project, replacing } = data;
+  const { previous, sheets, slot, impact, count, project, replacing, token } = data;
+  const expiring = slot === 'parts' && data.expiring?.length ? data.expiring : null;
   const oa = impact?.parts;
   const action = project ? (replacing ? '替换项目文件' : '新增项目文件') : '全量替换';
   return <>
@@ -41,7 +42,14 @@ function Preview({ data, submit, busy }) {
     </details>}
     {project ? <div className="fff-meta">{replacing ? '确认后将替换本项目的完整进度表，旧版保留在历史版本中。' : '确认后将为本项目单独保存一份进度表。'}其他项目不受影响。</div>
       : <div className="fff-meta">确认后只替换「{titleOf(slot)}」，未包含的旧记录将不再计入本版。{oa ? '跟单员按表内姓名匹配已授权账号。' : '人工指派单独保留。'}</div>}
-    <div className="fff-actions"><button disabled={busy} className="primary" onClick={submit}>{busy ? '正在保存…' : '确认' + action}</button></div>
+    {expiring && <Notice type="error">
+      <strong>仅保留最近 {PARTS_HISTORY_LIMIT} 次上传。确认更新后，以下最早版本将被移除，无法再下载原件或恢复。</strong>
+      {expiring.map(v => <div key={v.id}>V{v.id}{v.filename && ' · ' + v.filename}</div>)}
+    </Notice>}
+    <div className="fff-actions"><button disabled={busy} className="primary"
+      onClick={() => submit(expiring ? { token, expireIds: expiring.map(v => v.id) } : { token })}>
+      {busy ? '正在保存…' : expiring ? '确认更新并移除最早版本' : '确认' + action}
+    </button></div>
   </>;
 }
 
@@ -50,18 +58,48 @@ function VersionList({ data, restore, save, busy, legacy }) {
   return <div>
     {data.versions.map(v => <div key={v.id} className="fff-version">
       <div><b>{versionName(v)}</b>　{v.id === data.current.id && <span className="fff-chip">{legacy ? '旧版总表' : '当前生效'}</span>}
-        <div>{v.filename}</div><small>{v.day} · {v.source} · {v.author}</small></div>
+        <div>{v.filename}</div><small>{data.id === 'parts' && v.source === '上传'
+          ? `上传人 ${v.author} · ${v.uploadedAt || v.day}` : `${v.day} · ${v.source} · ${v.author}`}</small></div>
       <div className="fff-actions">
         {save && !!v.original && <button disabled={busy} onClick={() => save(v)}>下载原件</button>}
         {restore && v.id !== data.current.id && <button disabled={busy} onClick={() => setConfirm(v)}>恢复版本</button>}
       </div>
     </div>)}
-    {confirm && <div className="fff-confirm">
+    {confirm && restore && <div className="fff-confirm">
       <p>恢复到 V{confirm.id} 后，此文件将按历史版本的 {confirm.count} 行重新计算。其他文件不受影响。</p>
       <div className="fff-actions"><button disabled={busy} onClick={() => setConfirm(null)}>取消</button>
         <button className="primary" disabled={busy} onClick={() => restore(confirm)}>确认恢复 V{confirm.id}</button></div>
     </div>}
   </div>;
+}
+
+function FileUpload({ slot, busy, preview }) {
+  const inputId = 'fff-upload-' + slot.id;
+  const parts = slot.id === 'parts';
+  return <>
+    <input id={inputId} hidden type="file" aria-label={'上传' + slot.label} accept=".xlsx,.xls" disabled={busy} onChange={e => {
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      const form = new FormData();
+      form.set('file', file);
+      preview(slot, form);
+    }}/>
+    <button disabled={busy} className={parts ? 'primary' : 'fff-upload'} onClick={() => document.getElementById(inputId).click()}>
+      {parts ? '上传总表' : slot.current.id ? '上传替换' : '上传文件'}</button>
+  </>;
+}
+
+function PartsFiles({ slot, busy, save, apply }) {
+  const { actions, current } = slot;
+  if (!current.id) return <Empty title="尚未上传配件需求总表"/>;
+  const history = (actions.includes('restore') || actions.includes('download')) && slot.versions?.length;
+  return <section className="ff-card fff-parts">
+    <h2>{history ? '最近上传' : '当前总表'}</h2>
+    <VersionList data={history ? slot : { ...slot, versions: [current] }} busy={busy}
+      restore={actions.includes('restore') && (v => apply('/parts/restore',
+        { versionId: v.id, revision: current.revision }, slot.label + '已恢复至 V' + v.id))}
+      save={actions.includes('download') && (v => save(slot, v))}/>
+  </section>;
 }
 
 function ProjectUpload({ project, busy, submit }) {
@@ -151,9 +189,9 @@ function SyncList({ items, apply, busy }) {
   </>;
 }
 
-export default function FulfillmentFiles({ refreshKey, onChange, projectFiles }) {
+export default function FulfillmentFiles({ refreshKey, onChange, initialSlot }) {
   const { data, error, loading } = useResource(base, refreshKey);
-  const [tab, setTab] = useState(projectFiles ? 2 : null);
+  const [tab, setTab] = useState(initialSlot === 'parts' ? 3 : initialSlot === 'b2b' ? 2 : null);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
@@ -163,7 +201,13 @@ export default function FulfillmentFiles({ refreshKey, onChange, projectFiles })
     setMessage('');
     setFailure(null);
     try { await action(); }
-    catch (e) { setFailure(e); }
+    catch (e) {
+      setFailure(e);
+      if (e.status === 409 && (dialog?.slot ?? parts)?.id === 'parts') {
+        setDialog(null);
+        onChange();
+      }
+    }
     finally { setBusy(''); }
   }
   async function apply(url, body, result) {
@@ -207,10 +251,11 @@ export default function FulfillmentFiles({ refreshKey, onChange, projectFiles })
   if (error) return <ErrorNotice error={error}/>;
   if (!data) return <Loading/>;
   if (!data.slots.length) return <Empty title="当前账号没有可管理的文件"/>;
-  const groups = [data.slots.filter(item => item.id !== 'b2b' && !isDimension(item)),
-    data.slots.filter(isDimension), data.slots.filter(item => item.id === 'b2b')];
+  const groups = [data.slots.filter(item => !['b2b', 'parts'].includes(item.id) && !isDimension(item)),
+    data.slots.filter(isDimension), data.slots.filter(item => item.id === 'b2b'), data.slots.filter(item => item.id === 'parts')];
   const active = groups[tab]?.length ? tab : groups.findIndex(group => group.length);
   const slots = groups[active];
+  const parts = active === 3 ? slots[0] : null;
   const b2b = groups[2][0];
   const projects = b2b?.projects?.filter(p => p.current.id) || [];
   const canAdd = active === 2 && b2b.projects && b2b.actions.includes('upload');
@@ -230,24 +275,26 @@ export default function FulfillmentFiles({ refreshKey, onChange, projectFiles })
   }
   return <section className="fff-files" aria-label="履约文件">
     <div className="fff-bar">
-      <div className="fff-tabs">{['事实表', '维度表', '2B 订单文件'].map((title, i) => <button key={title} aria-pressed={active === i}
-        disabled={!groups[i].length} onClick={() => setTab(i)}>{title} <b>{i === 2 ? projects.length : groups[i].length}</b></button>)}</div>
+      <div className="fff-tabs">{['事实表', '维度表', '2B 订单文件', titleOf('parts')].map((title, i) => <button key={title} aria-pressed={active === i}
+        disabled={!groups[i].length} onClick={() => setTab(i)}>{title} {i !== 3 && <b>{i === 2 ? projects.length : groups[i].length}</b>}</button>)}</div>
       {canSync && <button className="primary" onClick={sync} disabled={block || !data.syncAvailable}>一键同步维度表</button>}
       {canAdd && <button className="primary" disabled={block} onClick={() => manage('upload')}>新增项目文件</button>}
+      {parts && parts.actions.includes('upload') && <FileUpload slot={parts} busy={block} preview={preview}/>}
     </div>
     <div className="fff-meta">{[
       '各类文件独立全量更新，上传前请准备完整总表。支持 .xlsx 和 .xls，单个文件不超过 20 MB。',
       '2B 订单跟单分工表由履约系统独立维护。其余维度表可按授权手动上传或同步。',
-      '2B 订单进度表按项目保存，每个项目一份。' + (canAdd ? '更新已有项目时，请在对应文件上选择「替换文件」。支持 .xlsx 和 .xls，单个文件不超过 20 MB。' : '')
+      '2B 订单进度表按项目保存，每个项目一份。' + (canAdd ? '更新已有项目时，请在对应文件上选择「替换文件」。支持 .xlsx 和 .xls，单个文件不超过 20 MB。' : ''),
+      `每次上传完整总表，确认后全量更新。仅保留最近 ${PARTS_HISTORY_LIMIT} 次成功上传的文件，含当前生效版本。支持 .xlsx 和 .xls，单个文件不超过 20 MB。`
     ][active]}
       {canSync && !data.syncAvailable && ' 暂未接入维度表明细来源。'}</div>
     {!dialog && <><Notice>{busy || message}</Notice><ErrorNotice error={failure}/></>}
-    {active === 2 ? <ProjectFiles slot={b2b} active={projects} busy={block} versions={versions} save={save} manage={manage}/> :
+    {parts ? <PartsFiles key={refreshKey} slot={parts} busy={block} save={save} apply={apply}/> :
+    active === 2 ? <ProjectFiles slot={b2b} active={projects} busy={block} versions={versions} save={save} manage={manage}/> :
     <div className="fff-grid">
       {slots.map(slot => {
         const v = slot.current;
         const can = action => slot.actions.includes(action);
-        const inputId = 'fff-upload-' + slot.id;
         return <article key={slot.id}>
           <div className="fff-top">
             <h3>{slot.label}</h3>
@@ -262,17 +309,7 @@ export default function FulfillmentFiles({ refreshKey, onChange, projectFiles })
           <div className="fff-actions">
             {v.id && (can('restore') || can('download')) && <button disabled={block} onClick={() => versions(slot)}>历史版本</button>}
             {v.id && !!v.original && can('download') && <button disabled={block} onClick={() => save(slot, v)}>下载原件</button>}
-            {can('upload') && <>
-              <input id={inputId} hidden type="file" aria-label={'上传' + slot.label} accept=".xlsx,.xls" onChange={e => {
-                const file = e.target.files[0]; e.target.value = '';
-                if (!file) return;
-                const form = new FormData();
-                form.set('file', file);
-                preview(slot, form);
-              }}/>
-              <button disabled={block} className="fff-upload" onClick={() => document.getElementById(inputId).click()}>
-                {v.id ? '上传替换' : '上传文件'}</button>
-            </>}
+            {can('upload') && <FileUpload slot={slot} busy={block} preview={preview}/>}
           </div>
         </article>;
       })}
@@ -293,8 +330,8 @@ export default function FulfillmentFiles({ refreshKey, onChange, projectFiles })
               '已删除项目文件「' + projectText(dialog.project) + '」')}>确认删除</button>
           </div>
         </>}
-        {dialog.kind === 'file' && <Preview busy={block} data={dialog.result} submit={() => apply('/' + dialog.slot.id + '/apply',
-          { token: dialog.result.token }, dialog.result.project
+        {dialog.kind === 'file' && <Preview busy={block} data={dialog.result} submit={body => apply('/' + dialog.slot.id + '/apply',
+          body, dialog.result.project
             ? (dialog.result.replacing ? '已替换' : '已新增') + '项目文件「' + projectText(dialog.result.project) + '」'
             : dialog.slot.label + '已全量更新')}/>}
         {dialog.kind === 'versions' && <VersionList data={dialog.result} busy={block} legacy={dialog.legacy}

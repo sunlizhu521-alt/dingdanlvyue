@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import { MAX_UPLOAD_BYTES } from '../../../shared/constants.js';
-import { FILE_ACTIONS, SLOTS, canManageFile, supportsFileAction } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, PARTS_HISTORY_LIMIT, SLOTS, canManageFile, supportsFileAction } from '../shared/fulfillment.js';
 import { transaction, audit } from '../../db.js';
 import { fail } from '../../storage.js';
 import { beijingDate } from '../../payment-dates.js';
@@ -16,7 +16,8 @@ export function initializeFiles(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS fulfillment_versions (
       id INTEGER PRIMARY KEY, slot TEXT NOT NULL, source TEXT NOT NULL, filename TEXT NOT NULL,
-      content BLOB, rows_json TEXT NOT NULL, count INTEGER NOT NULL, author TEXT NOT NULL, day TEXT NOT NULL
+      content BLOB, rows_json TEXT NOT NULL, count INTEGER NOT NULL, author TEXT NOT NULL, day TEXT NOT NULL,
+      uploaded_at TEXT
     );
     CREATE INDEX IF NOT EXISTS fulfillment_by_slot ON fulfillment_versions(slot, id);
     CREATE TABLE IF NOT EXISTS fulfillment_active (
@@ -28,6 +29,9 @@ export function initializeFiles(db) {
       UNIQUE(user_id,slot,source)
     );
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('fulfillment_versions') WHERE name='uploaded_at'").get()) {
+    db.exec('ALTER TABLE fulfillment_versions ADD COLUMN uploaded_at TEXT');
+  }
   initializeProjects(db);
 }
 
@@ -55,9 +59,12 @@ function activate(db, slot, version) {
     ON CONFLICT(slot) DO UPDATE SET version=excluded.version, revision=revision+1`).run(slot, version);
 }
 function save(db, { slot, source, filename, content, rows_json, count }, author, day, plan) {
+  const stamp = slot === 'parts' && source === '上传'
+    ? new Date().toLocaleString('sv-SE', { timeZone:'Asia/Shanghai', hour12:false }) : null;
   const version = db.prepare(`INSERT INTO fulfillment_versions
-    (slot,source,filename,content,rows_json,count,author,day) VALUES (?,?,?,?,?,?,?,?)`)
-    .run(slot, source, filename, content, rows_json, count ?? JSON.parse(rows_json).length, author, day).lastInsertRowid;
+    (slot,source,filename,content,rows_json,count,author,day,uploaded_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run(slot, source, filename, content, rows_json, count ?? JSON.parse(rows_json).length, author,
+      stamp ? stamp.slice(0,10) : day, stamp).lastInsertRowid;
   if (plan) saveProject(db, plan, version);
   else activate(db, slot, version);
   return version;
@@ -88,6 +95,22 @@ export function importInitialDimension(db, slot, rows) {
 }
 
 const versionSummary = 'v.id, v.day, v.filename, v.author, v.count, v.source, (v.content IS NOT NULL) AS original';
+// Count successful uploads in insertion order. A restore changes only the active pointer.
+function partsHistory(db) {
+  return db.prepare(`SELECT ${versionSummary}, v.uploaded_at AS uploadedAt FROM fulfillment_versions v
+    WHERE v.slot='parts' AND v.source='上传' ORDER BY v.id DESC LIMIT ?`).all(PARTS_HISTORY_LIMIT);
+}
+function expiringParts(db) {
+  return db.prepare(`SELECT id, filename FROM fulfillment_versions WHERE slot='parts' AND source='上传'
+    ORDER BY id DESC LIMIT -1 OFFSET ?`).all(PARTS_HISTORY_LIMIT - 1);
+}
+function checkExpiry(db, confirmed = []) {
+  const ids = expiringParts(db).map(v => v.id);
+  if (!Array.isArray(confirmed) || confirmed.length !== ids.length || ids.some((id, i) => confirmed[i] !== id)) {
+    throw fail(409, '请重新预览并核对将移除的配件总表版本');
+  }
+  return ids;
+}
 const permitted = (user, slot, action) => canManageFile(user, slot) &&
   (user.role === 'admin' || user.grants?.[action]?.includes(slot.id)) && supportsFileAction(slot, action);
 function check(viewer, slotId, action) {
@@ -96,7 +119,8 @@ function check(viewer, slotId, action) {
   return slot;
 }
 function current(db, slot) {
-  return db.prepare(`SELECT a.revision, ${versionSummary} FROM fulfillment_active a
+  const stamp = slot === 'parts' ? ', v.uploaded_at AS uploadedAt' : '';
+  return db.prepare(`SELECT a.revision, ${versionSummary}${stamp} FROM fulfillment_active a
     JOIN fulfillment_versions v ON a.version=v.id WHERE a.slot=?`).get(slot) || { revision: 0, count: 0 };
 }
 function log(db, req, action, slot, version) {
@@ -150,6 +174,9 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
       if (!actions.length) return [];
       const item = { ...slot, actions, current: current(db, slot.id) };
       if (slot.id === 'b2b') item.projects = projectFiles(db);
+      if (slot.id === 'parts' && (actions.includes('download') || actions.includes('restore'))) {
+        item.versions = partsHistory(db);
+      }
       return [item];
     });
     res.json({ slots, syncAvailable: Boolean(syncSource) });
@@ -167,8 +194,12 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
     if (!/\.xlsx?$/i.test(filename) || filename.length > 250) throw fail(422, '请上传文件名不超过 250 字的 .xls 或 .xlsx 文件');
     const { rows, ...details } = await parseUpload(slot, req.file.buffer);
     refresh(req);
-    check(req.viewer, slot, 'upload');
-    const dimension = SLOTS.find(s => s.id === slot).dimension;
+    const definition = check(req.viewer, slot, 'upload');
+    const { dimension } = definition;
+    if (slot === 'parts') {
+      const showNames = ['download','restore'].some(action => permitted(req.viewer, definition, action));
+      details.expiring = expiringParts(db).map(v => showNames ? v : { id:v.id });
+    }
     const plan = slot === 'b2b' ? planProject(db, rows, req.body, overrides()) : null;
     const impact = dimension || plan ? null : previewImpact?.(slot, rows, req.viewer);
     const draft = stage(db, req.viewer, slot, rows, '上传', filename, req.file.buffer, plan);
@@ -242,7 +273,16 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
           draft.source = '上传';
           action = replacing ? '替换项目文件' : '新增项目文件';
         } else if (current(db, draft.slot).revision !== draft.revision) throw fail(409, '文件版本已变化，请重新预览');
+        const expired = draft.slot === 'parts' ? checkExpiry(db, req.body?.expireIds) : [];
         const versionId = save(db, draft, req.viewer.username, beijingDate(), plan);
+        // Switch the active pointer first. A failed refresh or audit rolls back the whole upload.
+        if (expired.length) {
+          const remove = db.prepare("DELETE FROM fulfillment_versions WHERE slot='parts' AND source='上传' AND id=?");
+          for (const id of expired) {
+            remove.run(id);
+            log(db, req, '移除超出保留次数的配件总表', 'parts', id);
+          }
+        }
         const item = { slot: draft.slot, versionId };
         if (plan) Object.assign(item, { fileId: plan.fileId || versionId, project:plan.project });
         changed.push(item);
@@ -259,6 +299,7 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
   router.get('/:slot/history', (req, res) => {
     const slot = SLOTS.find(s => s.id === req.params.slot);
     if (!slot || !['restore', 'download'].some(a => permitted(req.viewer, slot, a))) throw fail(403, '无权查看该文件的历史版本');
+    if (slot.id === 'parts') return res.json({ versions: partsHistory(db), current: current(db, slot.id) });
     if (slot.id === 'b2b' && req.query.fileId !== undefined) {
       return res.json(projectHistory(db, Number(req.query.fileId), versionSummary));
     }
@@ -289,7 +330,8 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
       check(req.viewer, slot, 'restore');
       if (slot === 'b2b') throw fail(409, '请从项目文件历史中恢复');
       if (current(db, slot).revision !== revision) throw fail(409, '版本已变化，请刷新后重试');
-      if (!Number.isSafeInteger(versionId) || !db.prepare('SELECT 1 FROM fulfillment_versions WHERE id=? AND slot=?').get(versionId, slot)) {
+      if (!Number.isSafeInteger(versionId) || (slot === 'parts' ? !partsHistory(db).some(v => v.id === versionId)
+        : !db.prepare('SELECT 1 FROM fulfillment_versions WHERE id=? AND slot=?').get(versionId, slot))) {
         throw fail(404, '该版本不存在');
       }
       activate(db, slot, versionId);
@@ -301,6 +343,9 @@ export function createFileRouter(db, { onChange, getViewer, syncSource, previewI
   router.get('/:slot/:version/download', (req, res) => {
     const { slot, version } = req.params;
     check(req.viewer, slot, 'download');
+    if (slot === 'parts' && !partsHistory(db).some(v => v.id === Number(version)) && current(db, slot).id !== Number(version)) {
+      throw fail(404, '该配件总表版本不在保留范围内');
+    }
     const row = db.prepare('SELECT id,filename,content FROM fulfillment_versions WHERE id=? AND slot=?').get(version, slot);
     if (!row?.content) throw fail(404, '未保存该版本的原始文件');
     log(db, req, '下载履约原始文件', slot, row.id);

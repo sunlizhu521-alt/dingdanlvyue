@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import express from 'express';
 import { excel } from './fulfillment-fixtures.js';
 import { openDatabase } from '../../db.js';
-import { createFileRouter, readFiles, seedFiles } from '../server/fulfillment-files.js';
+import { createFileRouter, initializeFiles, readFiles, seedFiles } from '../server/fulfillment-files.js';
+import { createPartsReminders } from '../server/parts-reminders.js';
 import { parseFulfillment } from '../server/fulfillment-parse.js';
 import { buildFulfillment } from '../server/fulfillment-engine.js';
 import { SCENES, SLOTS } from '../shared/fulfillment.js';
@@ -141,6 +142,92 @@ test('履约全量覆盖、失败回滚、历史恢复、原件字节及权限�
   assert.equal(readFiles(db).assignments[0].owner, '甲');
   assert.equal(readFiles(db).orders[0].po, 'A');
   assert.equal(state.changed, 3);
+});
+
+test('旧版配件总表升级保留原件、行数据、日期和生效版本，不虚构上传时刻', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE fulfillment_versions (
+    id INTEGER PRIMARY KEY, slot TEXT NOT NULL, source TEXT NOT NULL, filename TEXT NOT NULL,
+    content BLOB, rows_json TEXT NOT NULL, count INTEGER NOT NULL, author TEXT NOT NULL, day TEXT NOT NULL
+  );
+  INSERT INTO fulfillment_versions VALUES (6,'parts','上传','配件.xlsx',x'0102','[{"po":"OA6"}]',1,'甲','2026-12-23');`);
+  initializeFiles(db);
+  db.prepare("INSERT INTO fulfillment_active VALUES ('parts',6,1)").run();
+  initializeFiles(db);
+  const row = db.prepare('SELECT * FROM fulfillment_versions WHERE id=6').get();
+  assert.deepEqual([row.day,row.uploaded_at,...row.content],['2026-12-23',null,1,2]);
+  assert.deepEqual(readFiles(db).parts,[{po:'OA6'}]);
+});
+
+test('配件同名总表仅保留五次成功上传，恢复不改顺序、失败回滚、提醒只读生效版', async t => {
+  const {db, send, user, state} = await fixture(t);
+  const reminders = createPartsReminders(db);
+  user.scenes = ['parts'];
+  user.grants = { upload:['parts'], restore:['parts'], download:['parts'] };
+  const files = async () => (await send('/')).slots[0];
+  const preview = async n => {
+    const bytes = await excel(['配件',['备货OA','需求部门','采购跟单员','是否安排','长（单箱规格）','宽（单箱规格）','高（单箱规格）'],
+      ['OA'+n,'仓储','甲',n % 2 ? '' : '是',10,10,10]]);
+    const form = new FormData();
+    form.set('file', new Blob([bytes]), '配件总表.xlsx');
+    return { ...await send('/parts/preview',form), bytes };
+  };
+  const upload = (draft, status, expireIds = draft.expiring.map(v=>v.id)) =>
+    send('/parts/apply',{token:draft.token,expireIds},status);
+  assert.deepEqual((await files()).versions,[]);
+  const ids = [], originals = [];
+  for (let i=1; i<=5; i++) {
+    const draft = await preview(i);
+    assert.deepEqual(draft.expiring,[]);
+    const {versionId} = await upload(draft);
+    ids.push(versionId);
+    originals.push(draft.bytes);
+    if (i === 2) seedFiles(db,{orders:[{po:'其他单据'}]});
+    assert.equal((await files()).versions.length,i);
+    assert.equal(reminders.preview().count,i%2);
+  }
+  const five = await files();
+  assert.deepEqual(five.versions.map(v=>v.id),ids.toReversed());
+  assert.ok(five.versions.every(v=>v.filename==='配件总表.xlsx' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(v.uploadedAt)));
+  const pending = await preview(6);
+  assert.deepEqual(pending.expiring,[{id:ids[0],filename:'配件总表.xlsx'}]);
+  assert.deepEqual(await files(),five);
+  await upload(pending,409,[]);
+  await upload(pending,409,[ids[1]]);
+  await send('/parts/restore',{versionId:ids[0],revision:five.current.revision});
+  await upload(pending,409);
+  const restored = await files();
+  assert.deepEqual(restored.versions,five.versions);
+  assert.equal(restored.current.id,ids[0]);
+  assert.equal(reminders.preview().version,ids[0]);
+  const sixth = await preview(6);
+  state.stop = true;
+  await upload(sixth,409);
+  state.stop = false;
+  assert.deepEqual(await files(),restored);
+  assert.deepEqual(await send('/parts/'+ids[0]+'/download'), originals[0]);
+  const {versionId} = await upload(sixth);
+  const after = await send('/parts/history');
+  assert.deepEqual(after.versions.map(v=>v.id),[versionId,...ids.slice(1).reverse()]);
+  assert.equal(db.prepare("SELECT count(*) n FROM fulfillment_versions WHERE slot='parts'").get().n,5);
+  assert.deepEqual(readFiles(db).parts.map(row=>row.po),['OA6']);
+  assert.deepEqual(readFiles(db).orders,[{po:'其他单据'}]);
+  assert.deepEqual([reminders.preview().version,reminders.preview().count],[versionId,0]);
+  await send('/parts/'+ids[0]+'/download',null,404);
+  await send('/parts/restore',{revision:after.current.revision,versionId:ids[0]},404);
+  assert.deepEqual(await send('/parts/'+ids[1]+'/download'), originals[1]);
+  assert.deepEqual(await send('/parts/'+versionId+'/download'), sixth.bytes);
+  user.grants = { upload:['parts'] };
+  assert.equal((await files()).versions,undefined);
+  await send('/parts/history',null,403);
+  await send('/parts/'+versionId+'/download',null,403);
+  await send('/parts/restore',{revision:after.current.revision,versionId:ids[1]},403);
+  const seventh = await preview(7);
+  assert.deepEqual(seventh.expiring,[{id:ids[1]}]);
+  await upload(seventh);
+  assert.equal(reminders.preview().count,1);
+  assert.equal(db.prepare("SELECT count(*) n FROM fulfillment_versions WHERE slot='parts'").get().n,5);
 });
 
 test('2B 预览互不覆盖，混项目、越权、错版本和过期预览均不可改写文件', async t => {

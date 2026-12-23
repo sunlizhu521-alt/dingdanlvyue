@@ -77,7 +77,8 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
   const [version, setVersion] = useState(0);
   const [location, setLocation] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('files') === 'b2b') return { page:'files', projectFiles:true };
+    const initialSlot = params.get('files');
+    if (['b2b','parts'].includes(initialSlot)) return { page:'files', initialSlot };
     const batch = params.get('parts');
     return Object.hasOwn(batches, batch) ? { page: 'parts', batch } : {};
   });
@@ -143,7 +144,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
           {page === 'exceptions' && <Exceptions data={data} items={exceptions} reload={reload} loading={loading}/>}
           {page === 'admin' && <FulfillmentAdmin viewer={viewer} onChange={reload}/>}
           {page === 'reminders' && <PartsReminders revision={data.revision}/>}
-          {page === 'files' && <FulfillmentFiles projectFiles={location.projectFiles} onChange={reload} refreshKey={version}/>}
+          {page === 'files' && <FulfillmentFiles initialSlot={location.initialSlot} onChange={reload} refreshKey={version}/>}
         </>}
     </main>
   </div>;

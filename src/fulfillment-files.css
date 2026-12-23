@@ -18,7 +18,7 @@
 .fff-actions { margin-top:auto; justify-content:flex-end }
 .fff-grid .fff-actions { border-top:1px solid #e7edf1; padding-top:12px; gap:7px }
 .fff-grid .fff-actions button { min-height:32px; padding:6px 10px; font-size:12px; border-radius:7px }
-.fff-grid input[hidden] { display:none }
+.fff-files input[hidden] { display:none }
 .fff-grid .fff-upload { color:var(--accent); border-color:#afdad8; background:var(--accent-soft); font-weight:600 }
 .fff-actions .fff-delete { border-color:#efcdca; color:#af3935 }
 .ff-shell .fff-actions .fff-delete:hover:not(:disabled) { border-color:#e19e9b; background:#feeceb }
@@ -44,12 +44,18 @@
 .fff-sync small { display:block }
 .fff-sync .fff-attention { color:#945615 }
 .fff-version .fff-actions { margin-top:0 }
+.fff-parts .fff-version { padding:14px 0; line-height:1.6 }
+.fff-parts .fff-version:last-child { border-bottom:0; padding-bottom:0 }
+.fff-parts .fff-version > div:first-child { flex:1 1 260px; min-width:0 }
+.fff-parts .fff-actions:empty { display:none }
 .fff-confirm { position:sticky; bottom:0; margin-top:10px; padding:12px; border:1px solid #f6ce94; background:#fff6e6; border-radius:8px }
 .fff-confirm p { margin-top:0; font-size:13px }
 @media (max-width:580px) {
   .fff-grid article { padding:14px }
-  .fff-tabs { width:100% }
-  .fff-tabs button { flex:auto; font-size:13px; padding:5px }
+  .fff-tabs { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .fff-bar > button.primary { width:100% }
+  .fff-parts .fff-version .fff-actions { width:100% }
+  .fff-tabs button { font-size:13px; padding:5px; white-space:normal }
   .fff-tabs b { margin-left:1px }
   .fff-grid .fff-actions button { min-height:36px }
   .fff-sync { flex-wrap:wrap }
