@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FILE_ACTIONS, ROLES, SCENES } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, PARTS_DETAIL_COLUMNS, ROLES, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
@@ -281,13 +281,14 @@ function Outcome({ date, result, pending }) {
   return <>{date || pending}{result != null && <span className={'ff-result ff-' + (result ? 'teal' : 'red')}>{result ? '按期' : '逾期'}</span>}</>;
 }
 
+const partValue = (row, key) => key === 'qty' ? qty(row.qty, row.unit) : field(row[key]);
+
 function PartsOAFields({ row: r }) {
   const packaging = [['大包数量', r.packQty], ['单箱长', r.boxLength], ['单箱宽', r.boxWidth], ['单箱高', r.boxHeight], ['重量', r.weight]];
   return <>
     <Fields pairs={[
-      ['中文名称', r.name], ['物料编码', r.code], ['系统 SKU', r.sku],
-      ['需求部门', r.department], ['需求提出人', r.applicant], ['入库仓', r.warehouse],
-      ['备货数量', qty(r.qty, r.unit)], ['希望发货时间', r.due], ['备注', r.note],
+      ...PARTS_DETAIL_COLUMNS.map(([key, title]) => [title, partValue(r, key)]),
+      ['备注', r.note],
     ]}/>
     <h3>采购安排</h3>
     <Fields pairs={[
@@ -458,23 +459,17 @@ function PartsFilters({ rows, filters, setFilters, personal }) {
 
 function PartsOATable({ items, onSelect }) {
   return <div className="ff-table ff-parts-table"><table aria-label="配件需求明细">
-    <thead><tr>
-      <th>备货 OA</th><th>配件 / 系统 SKU</th><th>需求部门 / 提出人</th><th>备货数量</th>
-      <th>采购跟单员</th><th>希望发货时间</th><th>安排 / 备货</th>
-    </tr></thead>
+    <thead><tr>{PARTS_DETAIL_COLUMNS.map(([key, title]) =>
+      <th key={key} scope="col">{title}</th>)}</tr></thead>
     <tbody>{items.map(r => <tr key={r.key}>
-      <td><button className="ff-link" onClick={() => onSelect(r.key)}
-        aria-label={'查看 ' + r.po + ' 原表第 ' + r.sourceRow + ' 行'}>{r.po}</button>
-        <small>原表第 {r.sourceRow} 行{r.duplicate && <span className="ff-tag ff-gold">疑似重复</span>}</small></td>
-      <td><strong>{field(r.name)}</strong><small>{r.code || '未填物料编码'}</small><small>{r.sku || '未填 SKU'}</small></td>
-      <td data-label="需求部门">{field(r.department)}<small>{r.applicant}</small></td>
-      <td data-label="备货数量">{qty(r.qty, r.unit)}</td>
-      <td data-label="采购跟单员">{(r.sourceOwner ?? r.owner) || '未填写'}{r.sourceOwner && !r.owner && <small>账号未匹配</small>}
-        <small>{r.supplier}</small></td>
-      <td data-label="希望发货">{field(r.due)}{r.expected && <small>预估交付 {r.expected}</small>}</td>
-      <td><Status value={r.readiness && r.status === '已完成' ? '已安排' : r.status}/>
-        {r.readiness && <small><Status value={r.readiness}/></small>}{r.arrangement && <small>{r.arrangement}</small>}
-        {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}</td>
+      {PARTS_DETAIL_COLUMNS.map(([key, title]) => <td key={key} data-label={title}>
+        {key === 'po' ? <>
+          <button className="ff-link" onClick={() => onSelect(r.key)}
+            aria-label={'查看 ' + r.po + ' 原表第 ' + r.sourceRow + ' 行'}>{r.po || '查看明细'}</button>
+          <small>原表第 {r.sourceRow} 行{r.duplicate && <span className="ff-tag ff-gold">疑似重复</span>}</small>
+          {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}
+        </> : partValue(r, key)}
+      </td>)}
     </tr>)}</tbody>
   </table></div>;
 }

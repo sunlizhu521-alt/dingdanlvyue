@@ -91,6 +91,8 @@ test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按�
   const sheet = book.worksheets[0];
   assertTableBorders(book);
   assert.equal(sheet.rowCount,3);
+  assert.deepEqual(sheet.getRow(1).values.slice(1,10),partsColumns.slice(0,9));
+  assert.deepEqual(sheet.getRow(2).values.slice(1,10),part.slice(0,9));
   assert.ok(sheet.autoFilter);
   assert.equal(sheet.getTables().length,0);
   assert.equal(sheet.getCell('E2').value,'0003');

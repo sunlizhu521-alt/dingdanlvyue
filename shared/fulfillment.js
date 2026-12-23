@@ -1,6 +1,11 @@
 // The funds ledger provides the identity only. These data scopes never grant finance access.
 export const FULFILLMENT_PATH = '/zijintaizhang/dingdanlvyue';
 export const PARTS_HISTORY_LIMIT = 5;
+export const PARTS_DETAIL_COLUMNS = [
+  ['department','需求部门'], ['applicant','需求提出人'], ['warehouse','入库仓'], ['po','备货OA'],
+  ['code','物料编码（数字）-必填'], ['sku','系统SKU-必填'], ['name','中文名称'],
+  ['due','希望发货时间','date'], ['qty','备货数量','qty'],
+];
 export const SCENES = { stock: '常规备货', electric: '电控生产部', b2b: '2B 订单', parts: '仓储与品牌市场部配件' };
 const procurement = ['stock', 'electric', 'b2b'];
 export const SLOTS = [

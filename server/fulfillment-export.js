@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { SCENES } from '../shared/fulfillment.js';
+import { PARTS_DETAIL_COLUMNS, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { fail } from '../../storage.js';
 
@@ -14,9 +14,7 @@ export function selectRows(rows, query) {
 const common = [['scene','场景'],['department','需求部门'],['po','单据编号'],['line','行号'],['owner','跟单人'],['status','履约状态'],['due','交期','date'],['code','物料编码'],['name','物料名称'],['unit','单位'],['qty','数量','qty']];
 const purchase = [['org','采购组织'],['supplier','供应商'],['buyer','下单人'],['projectId','项目编号'],['projectName','项目名称'],['brand','品牌'],['sku','SKU'],['production','生产进度'],['shipped','已发货','qty'],['expected','预计交付日','date'],['received','已收料','qty'],['stored','已入库','qty'],['toReceive','待收料','qty'],['toStore','已收待入库','qty'],['receivedDate','收齐日期','date'],['storedDate','入齐日期','date'],['receiptOnTime','按期收料','flag'],['storageOnTime','按期入库','flag'],['borrowed','借调数量','qty'],['reason','未履约原因']];
 const partsOa = [
-  ['department','需求部门'], ['applicant','需求提出人'], ['warehouse','入库仓'], ['po','备货OA'],
-  ['code','物料编码'], ['sku','系统SKU'], ['name','中文名称'], ['due','希望发货时间','date'],
-  ['qty','备货数量','qty'], ['note','备注'], ['sourceOwner','采购跟单员'], ['supplier','供应商'],
+  ...PARTS_DETAIL_COLUMNS, ['note','备注'], ['sourceOwner','采购跟单员'], ['supplier','供应商'],
   ['leadDays','供应商标准交期（天数）','qty'], ['expected','预估交付时间','date'], ['arrangement','是否安排'],
   ['packQty','大包数量','qty'], ['boxLength','长（单箱规格）','qty'], ['boxWidth','宽（单箱规格）','qty'],
   ['boxHeight','高（单箱规格）','qty'], ['weight','重量','qty'], ['purchaseRef','采购订单号'],
