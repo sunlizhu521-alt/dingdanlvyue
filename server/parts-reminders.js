@@ -12,11 +12,22 @@ export function createPartsReminders(db, {
   file, now = () => new Date(),
   send = sendRobotText,
 } = {}) {
-  db.exec(`CREATE TABLE IF NOT EXISTS ff_parts_reminder_runs (
-    day TEXT PRIMARY KEY, version INTEGER, state TEXT NOT NULL, items INTEGER NOT NULL,
-    sent INTEGER NOT NULL DEFAULT 0, batches INTEGER NOT NULL
-  )`);
-  const last = db.prepare('SELECT * FROM ff_parts_reminder_runs ORDER BY day DESC LIMIT 1');
+  // 试发和定时发送分别占位，互不影响。表名只来自下方的固定常量。
+  function runLog(table) {
+    db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
+      day TEXT PRIMARY KEY, version INTEGER, state TEXT NOT NULL, items INTEGER NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0, batches INTEGER NOT NULL
+    )`);
+    return {
+      last: db.prepare(`SELECT * FROM ${table} ORDER BY day DESC LIMIT 1`),
+      claim: db.prepare(`INSERT INTO ${table}(day,version,state,items,batches)
+        VALUES(?,?,'sending',?,?) ON CONFLICT(day) DO NOTHING`),
+      sent: db.prepare(`UPDATE ${table} SET sent=? WHERE day=?`),
+      finish: db.prepare(`UPDATE ${table} SET state=? WHERE day=?`),
+    };
+  }
+  const scheduled = runLog('ff_parts_reminder_runs');
+  const trial = runLog('ff_parts_reminder_trials');
   const active = () => db.prepare("SELECT version FROM fulfillment_active WHERE slot='parts'").get()?.version ?? null;
 
   function digest(day) {
@@ -30,11 +41,14 @@ export function createPartsReminders(db, {
       .run(day, actor?.displayName || '系统', action, detail);
     audit(db, { actor: actor || '系统', kind: 'operation', action, outcome: ok ? 'success' : 'failure', details: { day, detail } });
   }
-  async function dispatch(current, { day, version, count, messages }) {
+  async function dispatch(current, { day, version, count, messages }, actor = null) {
     // 发送前持久化占位。网络超时可能已送达，重启和并行检查均不自动重发。
-    const claimed = db.prepare(`INSERT INTO ff_parts_reminder_runs(day,version,state,items,batches)
-      VALUES(?,?,'sending',?,?) ON CONFLICT(day) DO NOTHING`).run(day, version, count, messages.length);
-    if (!claimed.changes) return;
+    const runs = actor ? trial : scheduled;
+    const claimed = runs.claim.run(day, version, count, messages.length);
+    if (!claimed.changes) {
+      if (actor) throw fail(409, '今天已试发过配件提醒，请刷新查看发送记录。');
+      return;
+    }
     let sent = 0, state = messages.length ? 'sent' : 'empty';
     try {
       for (const message of messages) {
@@ -44,14 +58,15 @@ export function createPartsReminders(db, {
           break;
         }
         await send(current, message);
-        db.prepare('UPDATE ff_parts_reminder_runs SET sent=? WHERE day=?').run(++sent, day);
+        runs.sent.run(++sent, day);
       }
     } catch {
       state = 'unconfirmed';
     }
-    db.prepare('UPDATE ff_parts_reminder_runs SET state=? WHERE day=?').run(state, day);
+    runs.finish.run(state, day);
     const result = { sent:'钉钉已接收', empty:'无待提醒需求', stopped:'配置或数据已变化，已停止', unconfirmed:'回执未确认，请核对群消息' };
-    log(null, '配件钉钉提醒', result[state] + '，' + count + ' 行，已确认 ' + sent + '/' + messages.length + ' 条', ['sent','empty'].includes(state));
+    log(actor, actor ? '试发配件钉钉提醒' : '配件钉钉提醒',
+      result[state] + '，' + count + ' 行，已确认 ' + sent + '/' + messages.length + ' 条', ['sent','empty'].includes(state));
   }
   function config() {
     if (!file) return null;
@@ -75,7 +90,8 @@ export function createPartsReminders(db, {
   function preview() {
     const current = config();
     return { ...digest(beijingDate(now())), configured: Boolean(current), group,
-      enabled: current?.enabled === true, revision: current?.revision ?? null, last: last.get() ?? null };
+      enabled: current?.enabled === true, revision: current?.revision ?? null,
+      last: scheduled.last.get() ?? null, lastTrial: trial.last.get() ?? null };
   }
   let challenge, lastVerify;
   async function update(actor, body = {}) {
@@ -83,9 +99,9 @@ export function createPartsReminders(db, {
     const time = now().getTime();
     if ((current?.revision ?? null) !== body.revision) throw fail(409, '提醒配置已变更，请刷新预览。');
     const { action } = body;
+    if ((action === 'verify' || action === 'sendNow') && body.group !== group) throw fail(400, '请核对配件提醒目标群。');
     if (action === 'verify') {
       if (!file) throw fail(503, '未配置配件提醒存储目录。');
-      if (body.group !== group) throw fail(400, '请核对配件提醒目标群。');
       const robot = robotCredentials(body.webhook, body.secret);
       if (lastVerify != null && time - lastVerify < 60000) throw fail(429, '请一分钟后再发送群验证码。');
       lastVerify = time;
@@ -108,6 +124,16 @@ export function createPartsReminders(db, {
       return;
     }
     if (!current) throw fail(400, '请先绑定配件提醒群。');
+    if (action === 'sendNow') {
+      if (!current.enabled) throw fail(409, '配件提醒已暂停。');
+      const day = beijingDate(new Date(time));
+      if (body.day !== day || body.version !== active()) {
+        throw fail(409, '日期或总表版本已变化，请刷新预览后再发送。');
+      }
+      const next = digest(day);
+      if (!next.count) throw fail(409, '当前没有需要提醒的配件需求。');
+      return dispatch(current, next, actor);
+    }
     if (!['pause','resume'].includes(action)) throw fail(400, '未知的提醒操作。');
     save({ ...current, enabled:action === 'resume', updated:time });
     log(actor, action === 'pause' ? '暂停配件提醒' : '启用配件提醒', current.group);
@@ -115,7 +141,7 @@ export function createPartsReminders(db, {
   async function tick() {
     const time = now(), day = beijingDate(time);
     const nine = Date.parse(day+'T09:00:00+08:00');
-    if (time.getTime() < nine || time.getTime() >= nine + 60000 || last.get()?.day === day) return;
+    if (time.getTime() < nine || time.getTime() >= nine + 60000 || scheduled.last.get()?.day === day) return;
     const current = config();
     if (!current?.enabled || current.updated > nine || !Number.isFinite(current.updated)) return;
     await dispatch(current, digest(day));

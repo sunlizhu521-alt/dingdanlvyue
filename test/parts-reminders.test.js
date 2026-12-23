@@ -55,8 +55,10 @@ test('仅履约超级管理员可查看或配置配件提醒，绑定限时限�
     const session=await login(user);
     assert.equal((await app.request(path,{session})).status,403);
     assert.equal((await post('verify',bindInfo,session)).status,403);
+    assert.equal((await post('sendNow',{group:bindInfo.group},session)).status,403);
   }
   assert.equal((await post('verify',bindInfo,f.admin,false)).status,403);
+  assert.equal((await post('sendNow',{group:bindInfo.group},f.admin,false)).status,403);
   assert.equal((await post('verify',{...bindInfo,webhook:'https://example.org/'})).status,400);
   assert.equal((await post('verify',{...bindInfo,group:'其他群'})).status,400);
   assert.equal((await post('resume')).status,400);
@@ -81,6 +83,67 @@ test('仅履约超级管理员可查看或配置配件提醒，绑定限时限�
   assert.equal(response.data.group,bindInfo.group);
   assert.doesNotMatch(response.bytes.toString()+JSON.stringify(app.db.prepare('SELECT * FROM audit_logs').all()),/mock_parts|access_token|SEC_/);
   assert.equal(calls.length,0);
+});
+
+test('试发必须绑定并启用目标群，拒绝过期预览、错群和空数据', async t=>{
+  const f=await fixture(t);
+  const send=(overrides={})=>f.post('sendNow',{group:bindInfo.group,...overrides});
+  assert.equal((await send()).status,400);
+  await f.bind();
+  const {revision}=f.service().preview();
+  assert.equal((await send({group:'其他群'})).status,400);
+  assert.equal((await f.post('sendNow')).status,400);
+  assert.equal((await send({day:'2026-12-22'})).status,409);
+  assert.equal((await send({version:-1})).status,409);
+  await f.post('pause');
+  assert.equal((await send()).status,409);
+  await f.post('resume');
+  assert.equal((await send({revision})).status,409);
+  f.clear();
+  assert.equal((await send()).status,409);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.service().preview().last,null);
+  assert.equal(f.service().preview().lastTrial,null);
+});
+
+test('仅试发服务端预览，重复请求及重启不重复试发，当天 09:00 仍正常发送', async t=>{
+  const f=await fixture(t);
+  await f.bind();
+  const preview=f.service().preview();
+  const send=()=>f.post('sendNow',{group:bindInfo.group,messages:['客户端伪造消息']});
+  const responses=await Promise.all([send(),send()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  const {last,lastTrial}=responses.find(r=>r.status===200).data;
+  assert.equal(last,null);
+  assert.deepEqual([lastTrial.state,lastTrial.version,lastTrial.sent,lastTrial.batches],['sent',preview.version,2,2]);
+  assert.deepEqual({...f.service().preview().lastTrial},lastTrial);
+  assert.equal((await send()).status,409);
+  assert.deepEqual(f.calls.map(c=>c.text),preview.messages);
+  assert.ok(f.calls.every(c=>c.ids===undefined));
+  f.at('2026-12-23T01:00:00Z');
+  await f.service().tick();
+  await f.service().tick();
+  assert.equal((await send()).status,409);
+  assert.equal(f.service().preview().last.sent,2);
+  assert.deepEqual(f.calls.map(c=>c.text),[...preview.messages,...preview.messages]);
+});
+
+test('试发回执不明时停止后续批次，阻止重复试发但保留当日定时任务', async t=>{
+  const f=await fixture(t);
+  await f.bind();
+  f.fail();
+  const send=()=>f.post('sendNow',{group:bindInfo.group});
+  await send();
+  const {lastTrial,last}=f.service().preview();
+  assert.deepEqual([lastTrial.state,lastTrial.sent,lastTrial.batches],['unconfirmed',0,2]);
+  assert.equal(last,null);
+  assert.equal((await send()).status,409);
+  assert.equal(f.calls.length,1);
+  f.at('2026-12-23T01:00:00Z');
+  await f.service().tick();
+  assert.equal((await send()).status,409);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.service().preview().last.state,'unconfirmed');
 });
 
 test('仅在北京时间每天 09:00 发出非空批次，服务重启、并发检查不重复，无人员提及',async t=>{

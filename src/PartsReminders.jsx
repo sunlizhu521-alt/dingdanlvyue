@@ -19,17 +19,21 @@ export default function PartsReminders({ revision }) {
   async function submit(action, fields = {}) {
     setBusy(true); setFailure(null); setNotice('');
     try {
-      await api(endpoint, { method: 'POST', body: { action, group:data.group, revision:data.revision, ...fields } });
+      const result = await api(endpoint, { method: 'POST', body: { action, group:data.group, revision:data.revision, ...fields } });
       change(action === 'verify' ? 'bind' : '');
       if (action !== 'verify') setRefresh(i => i + 1);
       setNotice(({ verify:'验证码已发送，请在目标群核对。', bind:'群机器人已绑定。', pause:'配件提醒已暂停。',
-        resume:'配件提醒已开启。' })[action] || '');
-    } catch (err) { setFailure(err); }
+        resume:'配件提醒已开启。', sendNow:stateLabels[result.lastTrial?.state] })[action] || '');
+    } catch (err) {
+      if (action === 'sendNow') { setStep(''); setRefresh(i => i + 1); }
+      setFailure(err);
+    }
     finally { setBusy(false); }
   }
   if (error) return <ErrorNotice error={error}/>;
   if (!data || loading) return <Loading/>;
-  const { last } = data;
+  const { last, lastTrial } = data;
+  const record = run => run ? [run.day, stateLabels[run.state], run.items + ' 行', '已确认 ' + run.sent + '/' + run.batches + ' 条'].join('　') : '暂无记录';
   return <div className="ff-stack ff-ding">
     <ErrorNotice error={failure}/><Notice>{notice}</Notice>
     <section className="ff-card">
@@ -69,10 +73,23 @@ export default function PartsReminders({ revision }) {
       {data.messages.map((msg,i)=><pre key={i}>{msg}</pre>)}
       {!data.count && <p>当前没有需要提醒的配件需求。</p>}
       <small>「否」和空白计入未安排。已安排后，单箱长、宽、高均大于零才算备好。全部待办均计入汇总，日期只用于统计逾期、7 天内到期和预计延期。预计延期可与到期情况重叠。</small>
+      {data.enabled && data.count > 0 && lastTrial?.day !== data.day && (!step || step === 'sendNow') &&
+        <div className="ff-section">
+          {step === 'sendNow' ? <>
+            <p>确认向「{data.group}」试发以上 {data.messages.length} 条汇总？试发不影响每天 09:00 的定时提醒。</p>
+            <div className="ff-toolbar">
+              <button disabled={busy} onClick={()=>change('')}>取消发送</button>
+              <button className="primary" disabled={busy} onClick={()=>submit('sendNow',{day:data.day,version:data.version})}>
+                {busy ? '发送中…' : '确认试发到钉钉群'}
+              </button>
+            </div>
+          </> : <button disabled={busy} onClick={()=>change('sendNow')}>试发一次</button>}
+        </div>}
     </section>
     <section className="ff-card">
-      <h2>最近一次提醒</h2>
-      <p>{last ? [last.day, stateLabels[last.state], last.items + ' 行', '已确认 ' + last.sent + '/' + last.batches + ' 条'].join('　') : '暂无记录'}</p>
+      <h2>最近发送记录</h2>
+      <p>定时提醒　{record(last)}</p>
+      <p>群内试发　{record(lastTrial)}</p>
     </section>
   </div>;
 }
