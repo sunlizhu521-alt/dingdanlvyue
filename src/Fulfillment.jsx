@@ -101,6 +101,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
     ['管理', [!personal && 'exceptions', files && 'files', viewer.role === 'admin' && 'reminders', viewer.role === 'admin' && 'admin'].filter(Boolean)],
   ] : [];
   const page = groups.some(([, keys]) => keys.includes(location.page)) ? location.page : personal ? 'tasks' : 'board';
+  const isBusiness = Object.hasOwn(SCENES, page);
   const name = user.displayName || user.username;
   const counts = viewer && { tasks: data.tasks.filter(visibleTask).length, exceptions: Object.values(exceptions).reduce((s, items) => s + items.length, 0) };
   return <div className="fulfill ff-shell">
@@ -128,7 +129,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
         </div>
       </div>
     </aside>
-    <main id="ff-main" tabIndex={-1}>
+    <main id="ff-main" className={isBusiness ? 'ff-business' : undefined} tabIndex={-1}>
       <ErrorNotice error={sessionError}/>
       {!viewer ? loading ? <Loading/> : <div className="panel"><ErrorNotice error={error}/><button onClick={reload}>重新加载</button></div> :
         <>
@@ -140,7 +141,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
           </header>
           {page === 'board' && <Board data={data} navigate={navigate}/>}
           {page === 'tasks' && <Tasks data={data} location={location}/>}
-          {Object.hasOwn(SCENES, page) && <Business key={page} scene={page} data={data} navigate={navigate} batch={location.batch}/>}
+          {isBusiness && <Business key={page} scene={page} data={data} navigate={navigate} batch={location.batch}/>}
           {page === 'exceptions' && <Exceptions data={data} items={exceptions} reload={reload} loading={loading}/>}
           {page === 'admin' && <FulfillmentAdmin viewer={viewer} onChange={reload}/>}
           {page === 'reminders' && <PartsReminders revision={data.revision}/>}
@@ -308,7 +309,7 @@ function RowDetail({ row, onClose }) {
   const r = row;
   const parts = r.scene === 'parts';
   const amount = n => qty(n, r.unit);
-  const line = r.isPartsOA && r.sourceRow ? '原表第 ' + r.sourceRow + ' 行' : r.line && '第 ' + r.line + ' 行';
+  const line = !r.isPartsOA && r.line && '第 ' + r.line + ' 行';
   return <Modal title={[pages[r.scene], r.po, line].filter(Boolean).join(' · ')} wide onClose={onClose}>
     <div className="ff-stack ff-detail">
       {(r.issue || r.projectPending) && <Notice type="warning">{r.issue || '该订单的项目归属待负责人确认。'}</Notice>}
@@ -465,9 +466,11 @@ function PartsOATable({ items, onSelect }) {
       {PARTS_DETAIL_COLUMNS.map(([key, title]) => <td key={key} data-label={title}>
         {key === 'po' ? <>
           <button className="ff-link" onClick={() => onSelect(r.key)}
-            aria-label={'查看 ' + r.po + ' 原表第 ' + r.sourceRow + ' 行'}>{r.po || '查看明细'}</button>
-          <small>原表第 {r.sourceRow} 行{r.duplicate && <span className="ff-tag ff-gold">疑似重复</span>}</small>
-          {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}
+            aria-label={['查看', r.po, r.name, r.code].filter(Boolean).join(' ')}>{r.po || '查看明细'}</button>
+          {(r.duplicate || r.issue) && <small>
+            {r.duplicate && <span className="ff-tag ff-gold">疑似重复</span>}
+            {r.issue && <button className="ff-link ff-parts-issue" title={r.issue} onClick={() => onSelect(r.key)}>核对原因</button>}
+          </small>}
         </> : partValue(r, key)}
       </td>)}
     </tr>)}</tbody>
