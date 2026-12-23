@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FILE_ACTIONS, PARTS_DETAIL_COLUMNS, ROLES, SCENES } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, PARTS_DETAIL_COLUMNS, PARTS_LIST_COLUMNS, partsListValue, ROLES, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
@@ -282,7 +282,12 @@ function Outcome({ date, result, pending }) {
   return <>{date || pending}{result != null && <span className={'ff-result ff-' + (result ? 'teal' : 'red')}>{result ? '按期' : '逾期'}</span>}</>;
 }
 
-const partValue = (row, key) => key === 'qty' ? qty(row.qty, row.unit) : field(row[key]);
+function partValue(row, key) {
+  if (key === 'qty') return qty(row.qty, row.unit);
+  const value = partsListValue(row, key);
+  if ((key === 'arranged' || key === 'prepared') && value) return <Status value={value}/>;
+  return field(value);
+}
 
 function PartsOAFields({ row: r }) {
   const packaging = [['大包数量', r.packQty], ['单箱长', r.boxLength], ['单箱宽', r.boxWidth], ['单箱高', r.boxHeight], ['重量', r.weight]];
@@ -401,8 +406,8 @@ function Tasks({ data, location }) {
 }
 
 const statusTone = status => {
-  if (['已入库', '已完成', '采购完成', '已备好', '已安排'].includes(status)) return 'teal';
-  if (['已关闭', '已结案，未收齐', '待核对', '未备好'].includes(status)) return 'gold';
+  if (['已入库', '已完成', '采购完成', '已备好', '已安排', '是'].includes(status)) return 'teal';
+  if (['已关闭', '已结案，未收齐', '待核对', '未备好', '否'].includes(status)) return 'gold';
   return 'blue';
 };
 function Status({ value }) {
@@ -460,10 +465,10 @@ function PartsFilters({ rows, filters, setFilters, personal }) {
 
 function PartsOATable({ items, onSelect }) {
   return <div className="ff-table ff-parts-table"><table aria-label="配件需求明细">
-    <thead><tr>{PARTS_DETAIL_COLUMNS.map(([key, title]) =>
+    <thead><tr>{PARTS_LIST_COLUMNS.map(([key, title]) =>
       <th key={key} scope="col">{title}</th>)}</tr></thead>
     <tbody>{items.map(r => <tr key={r.key}>
-      {PARTS_DETAIL_COLUMNS.map(([key, title]) => <td key={key} data-label={title}>
+      {PARTS_LIST_COLUMNS.map(([key, title]) => <td key={key} data-label={title}>
         {key === 'po' ? <>
           <button className="ff-link" onClick={() => onSelect(r.key)}
             aria-label={['查看', r.po, r.name, r.code].filter(Boolean).join(' ')}>{r.po || '查看明细'}</button>

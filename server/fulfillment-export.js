@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { PARTS_DETAIL_COLUMNS, SCENES } from '../shared/fulfillment.js';
+import { PARTS_LIST_COLUMNS, partsListValue, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { fail } from '../../storage.js';
 
@@ -14,12 +14,10 @@ export function selectRows(rows, query) {
 const common = [['scene','场景'],['department','需求部门'],['po','单据编号'],['line','行号'],['owner','跟单人'],['status','履约状态'],['due','交期','date'],['code','物料编码'],['name','物料名称'],['unit','单位'],['qty','数量','qty']];
 const purchase = [['org','采购组织'],['supplier','供应商'],['buyer','下单人'],['projectId','项目编号'],['projectName','项目名称'],['brand','品牌'],['sku','SKU'],['production','生产进度'],['shipped','已发货','qty'],['expected','预计交付日','date'],['received','已收料','qty'],['stored','已入库','qty'],['toReceive','待收料','qty'],['toStore','已收待入库','qty'],['receivedDate','收齐日期','date'],['storedDate','入齐日期','date'],['receiptOnTime','按期收料','flag'],['storageOnTime','按期入库','flag'],['borrowed','借调数量','qty'],['reason','未履约原因']];
 const partsOa = [
-  ...PARTS_DETAIL_COLUMNS, ['note','备注'], ['sourceOwner','采购跟单员'], ['supplier','供应商'],
-  ['leadDays','供应商标准交期（天数）','qty'], ['expected','预估交付时间','date'], ['arrangement','是否安排'],
+  ...PARTS_LIST_COLUMNS, ['note','备注'], ['leadDays','供应商标准交期（天数）','qty'], ['arrangement','原表安排记录'],
   ['packQty','大包数量','qty'], ['boxLength','长（单箱规格）','qty'], ['boxWidth','宽（单箱规格）','qty'],
   ['boxHeight','高（单箱规格）','qty'], ['weight','重量','qty'], ['purchaseRef','采购订单号'],
   ['status','履约状态'], ['owner','系统跟单人'], ['sourceSheet','原工作表'], ['sourceRow','原表行号'], ['issue','核对事项'],
-  ['readiness','备货状态'],
 ];
 function convert(key, type, raw) {
   if (raw == null || raw === '') return null;
@@ -64,8 +62,7 @@ export async function fulfillmentExport(rows) {
     let lines = 1;
     columns.forEach(([key,title,type], i) => {
       const cell = row.getCell(i+1);
-      const raw = record?.isPartsOA && key === 'sourceOwner' && !Object.hasOwn(record, 'sourceOwner')
-        ? record.owner : record?.[key];
+      const raw = record?.isPartsOA ? partsListValue(record, key) : record?.[key];
       cell.value = header ? title : convert(key,type,raw);
       cell.font = { name: '微软雅黑', size: 10, bold: header, color: { argb: header ? 'FFFFFFFF' : 'FF1D3649' } };
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };

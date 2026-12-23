@@ -6,6 +6,19 @@ export const PARTS_DETAIL_COLUMNS = [
   ['code','物料编码（数字）-必填'], ['sku','系统SKU-必填'], ['name','中文名称'],
   ['due','希望发货时间','date'], ['qty','备货数量','qty'],
 ];
+export const PARTS_LIST_COLUMNS = [
+  ...PARTS_DETAIL_COLUMNS, ['sourceOwner','采购跟单员'], ['supplier','供应商'],
+  ['expected','预估交付时间','date'], ['arranged','是否安排'], ['prepared','是否备好'],
+];
+export function partsListValue(row, key) {
+  if (key === 'sourceOwner') return row.sourceOwner ?? row.owner;
+  if (key === 'arranged') {
+    if (row.arrangement == null) return null;
+    return row.status === '已完成' ? '是' : row.status === '待安排' ? '否' : '待核对';
+  }
+  if (key === 'prepared') return row.readiness === '已备好' ? '是' : row.readiness === '未备好' ? '否' : null;
+  return row[key];
+}
 export const SCENES = { stock: '常规备货', electric: '电控生产部', b2b: '2B 订单', parts: '仓储与品牌市场部配件' };
 const procurement = ['stock', 'electric', 'b2b'];
 export const SLOTS = [

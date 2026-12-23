@@ -29,6 +29,12 @@ test('备货 OA 只以是否安排判定完成，保留缺码行、原始 SKU �
     [3,'OA01','0003','SK-01','2026-12-29','2026-12-30',7,0,0.625,'/']);
   assert.deepEqual(all.slice(0,5).map(x=>x.status),['待安排','已完成','已完成','待核对','待安排']);
   assert.equal(all[1].sourceStatus,'是11.2');
+  const sheet = (await new ExcelJS.Workbook().xlsx.load(await fulfillmentExport(all))).worksheets[0];
+  assert.equal(sheet.getCell('J2').value,'林悦');
+  assert.equal(sheet.getCell('Y2').value,null);
+  assert.deepEqual([2,3,4,5,6].map(i=>sheet.getCell('M'+i).value),['否','是','是','待核对','否']);
+  assert.deepEqual([2,3,4,5,6].map(i=>sheet.getCell('Q'+i).value),[null,'是11.2','已安排','是否需要安排','否']);
+  assert.equal(sheet.getCell('L6').value,null);
   assert.deepEqual([all[5].qty,all[7].qty,all[7].due],[0,null,'']);
   assert.match(all[5].issue,/物料编码/);
   const {tasks} = viewFulfillment(all,{role:'manager',scenes:['parts']},today());
@@ -78,11 +84,15 @@ test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按�
   assert.equal((await parts(await login('manager'))).length,0);
   assert.equal((await get('export?scene=parts&po=OA02',lin)).status,422);
   assert.equal((await get('export?scene=parts&reminderBatch=prepare',lin)).status,422);
+  const personal = await get('export?scene=parts',lin);
+  const ownSheet = (await new ExcelJS.Workbook().xlsx.load(personal.bytes)).worksheets[0];
+  assert.equal(ownSheet.rowCount,3);
+  assert.equal(ownSheet.getCell('J2').value,'林悦');
   const second = await get('export?scene=parts&reminderBatch=prepare',manager);
   const readySheet = (await new ExcelJS.Workbook().xlsx.load(second.bytes)).worksheets[0];
   assert.equal(readySheet.rowCount,2);
-  assert.equal(readySheet.getCell('AA1').value,'备货状态');
-  assert.equal(readySheet.getCell('AA2').value,'未备好');
+  assert.deepEqual(readySheet.getRow(2).values.slice(10,15),['徐宁','供应甲',part[13],'是','否']);
+  assert.equal(readySheet.getCell('Q2').value,'是11.2');
   const params = new URLSearchParams({scene:'parts',department:'仓储',po:'OA01',sourceOwner:'林悦',
     arrangement:'__empty__',status:'待安排',q:'一号仓',duplicate:'1',reminderBatch:'arrange',readiness:'已备好'});
   const exported = await get('export?'+params,manager);
@@ -91,19 +101,20 @@ test('备货 OA 全量预览和重启保留多行，疑似重复不合并，按�
   const sheet = book.worksheets[0];
   assertTableBorders(book);
   assert.equal(sheet.rowCount,3);
-  assert.deepEqual(sheet.getRow(1).values.slice(1,10),partsColumns.slice(0,9));
-  assert.deepEqual(sheet.getRow(2).values.slice(1,10),part.slice(0,9));
-  assert.ok(sheet.autoFilter);
+  assert.deepEqual(sheet.getRow(1).values.slice(1),[...partsColumns.slice(0,9),
+    '采购跟单员','供应商','预估交付时间','是否安排','是否备好','备注','供应商标准交期（天数）',
+    '原表安排记录',...partsColumns.slice(15,20),'采购订单号','履约状态','系统跟单人','原工作表','原表行号','核对事项']);
+  assert.deepEqual(sheet.getRow(2).values.slice(1,17),[...part.slice(0,9),'林悦','供应甲',part[13],'否','是','备注',0]);
+  assert.equal(sheet.autoFilter,'A1:AB3');
   assert.equal(sheet.getTables().length,0);
-  assert.equal(sheet.getCell('E2').value,'0003');
   assert.equal(sheet.getCell('H2').numFmt,'yyyy-mm-dd');
-  assert.equal(sheet.getCell('H2').value.toISOString().slice(0,10),'2026-12-29');
-  assert.equal(sheet.getCell('I2').numFmt,'0.00');
-  assert.equal(sheet.getCell('O2').value,null);
-  assert.equal(sheet.getCell('T2').value,0.625);
-  assert.equal(sheet.getCell('U2').value,'/');
-  assert.equal(sheet.getCell('AA2').value,'已备好');
+  assert.equal(sheet.getCell('L2').numFmt,'yyyy-mm-dd');
+  for(const address of ['I2','P2','R2','S2','T2','U2','V2']) assert.equal(sheet.getCell(address).numFmt,'0.00');
+  assert.equal(sheet.getCell('Q2').value,null);
+  assert.deepEqual(sheet.getRow(2).values.slice(18,27),[2,10,12,8,0.625,'/','待安排','林悦','仓储-品牌市场']);
+  assert.match(sheet.getCell('AB2').value,/疑似重复/);
   assert.equal(sheet.getCell('A4').border,undefined);
+  assert.equal(sheet.getCell('AC2').border,undefined);
 });
 async function fixture(t) {
   const f = await appFixture(t, { fulfillmentOptions:{adminUserId:'demo-admin',today} });
