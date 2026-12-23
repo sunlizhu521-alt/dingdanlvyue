@@ -1,6 +1,16 @@
 // The funds ledger provides the identity only. These data scopes never grant finance access.
 export const FULFILLMENT_PATH = '/zijintaizhang/dingdanlvyue';
 export const PARTS_HISTORY_LIMIT = 5;
+export function partsDuplicateGroups(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (row.scene !== 'parts' || !row.isPartsOA || !row.duplicateGroup) continue;
+    if (!groups.has(row.duplicateGroup)) groups.set(row.duplicateGroup, { row, count: 0 });
+    groups.get(row.duplicateGroup).count++;
+  }
+  return groups;
+}
+
 export const PARTS_DETAIL_COLUMNS = [
   ['department','需求部门'], ['applicant','需求提出人'], ['warehouse','入库仓'], ['po','备货OA'],
   ['code','物料编码（数字）-必填'], ['sku','系统SKU-必填'], ['name','中文名称'],

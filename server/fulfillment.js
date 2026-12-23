@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { audit, transaction } from '../../db.js';
 import { fail } from '../../storage.js';
-import { SCENES, SLOTS } from '../shared/fulfillment.js';
+import { partsDuplicateGroups, SCENES, SLOTS } from '../shared/fulfillment.js';
 import { buildFulfillment, viewFulfillment } from './fulfillment-engine.js';
 import { createFileRouter, readFiles } from './fulfillment-files.js';
 import { initializeAccess, fulfillmentAccounts, requireViewer, validateAssignment, saveAccess, newAccountHash } from './fulfillment-access.js';
@@ -10,6 +10,28 @@ import { fulfillmentExport, selectRows } from './fulfillment-export.js';
 export const businessDay = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
 const labels = { assign: '分配跟单人', keep: '保留人工指派', adopt: '采用表内分工', project: '确认项目', assess: '补计考核归属' };
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 160) : '';
+
+function resolveDuplicates(db, { action, keys }, visible) {
+  if (!Array.isArray(keys) || !keys.length || keys.length > 2000 || keys.some(k => typeof k !== 'string')) {
+    throw fail(422, '请选择 1 至 2000 组配件记录');
+  }
+  const accept = action === 'acceptDuplicate';
+  const groups = partsDuplicateGroups(visible);
+  const targets = [...new Set(keys)].map(id => {
+    const group = groups.get(id);
+    if (!group || group.row.duplicateAccepted === accept) throw fail(409, '重复组或核对状态已变化，请刷新后重试。');
+    return group;
+  });
+  const save = db.prepare(accept ? 'INSERT INTO ff_decisions(line_key,value) VALUES(?,?)'
+    : 'DELETE FROM ff_decisions WHERE line_key=?');
+  for (const { row } of targets) {
+    if (accept) save.run(row.duplicateGroup, JSON.stringify({ duplicateAccepted: true }));
+    else save.run(row.duplicateGroup);
+  }
+  const total = targets.reduce((n, g) => n + g.count, 0);
+  const items = targets.map(({ row, count }) => [row.po, row.code || row.sku || row.name, count + ' 行'].join(' '));
+  return targets.length + ' 组 / ' + total + ' 行 · ' + items.join('、');
+}
 
 function resolveRows(db, input, visible, users) {
   const { action, keys, ownerId } = input;
@@ -83,8 +105,9 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
   const settings = () => db.prepare('SELECT electric_id AS electricId,revision FROM ff_settings').get();
   const history = () => db.prepare('SELECT line_key AS key,day AS date,owner AS ownerId FROM ff_history ORDER BY day').all();
   const overrides = () => db.prepare('SELECT * FROM ff_decisions').all().map(v => ({ key: v.line_key, ...JSON.parse(v.value) }));
-  function build(files = readFiles(db, true)) {
-    return buildFulfillment({ files, users: accounts(), ...settings(), today: today(), history: history(), overrides: overrides() });
+  const partsVersion = () => db.prepare("SELECT version FROM fulfillment_active WHERE slot='parts'").get()?.version || 0;
+  function build(files = readFiles(db, true), version = partsVersion()) {
+    return buildFulfillment({ files, partsVersion: version, users: accounts(), ...settings(), today: today(), history: history(), overrides: overrides() });
   }
   function checkRevision(req) {
     if (req.body.revision !== settings().revision) throw fail(409, '数据已更新，请刷新并重新确认。');
@@ -100,6 +123,9 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
       latest.delete(row.key);
     }
     for (const [key, previous] of latest) if (previous) insert.run(key, today(), '');
+    logChange(req, action, detail);
+  }
+  function logChange(req, action, detail) {
     db.prepare('UPDATE ff_settings SET revision=revision+1').run();
     db.prepare('INSERT INTO ff_log(day,actor,action,detail) VALUES (?,?,?,?)')
       .run(today(), req.viewer.displayName, action, detail);
@@ -116,7 +142,9 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
       counts.parts = { documents: new Set(records.filter(r => r.isPartsOA).map(r => r.po)).size,
         done: 0, waiting: 0, check: 0, duplicate: 0, blankOwner: 0, unmatched: 0 };
     }
-    for (const [key, row] of relevant(build({ ...files, [slot]: records }))) {
+    // 新配件总表的预览没有生效版本，不能套用旧表的核对结果。
+    const preview = build({ ...files, [slot]: records }, slot === 'parts' ? 0 : partsVersion());
+    for (const [key, row] of relevant(preview)) {
       if (!before.has(key)) counts.added++;
       else if (row.ownerId && row.ownerId !== before.get(key).ownerId) counts.transferred++;
       if (row.unassigned) counts.unassigned++;
@@ -146,6 +174,7 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
       .map(({id,displayName,username,role,scenes}) => ({id,displayName,username,role,scenes:scenes.filter(s => viewer.scenes.includes(s))}));
     const { revision, electricId } = settings();
     res.json({ ...viewFulfillment(build(), viewer, today()), viewer, today: today(), demo, revision, users,
+      partsVersion: viewer.role !== 'staff' && viewer.scenes.includes('parts') ? partsVersion() : undefined,
       electricId: viewer.role !== 'staff' && viewer.scenes.includes('electric') ? electricId : undefined });
   });
   router.get('/export', async (req, res) => {
@@ -163,6 +192,13 @@ export function createFulfillmentRouter(db, { adminUserId, today = businessDay, 
     transaction(db, () => {
       checkRevision(req);
       const visible = viewFulfillment(build(), req.viewer, today()).rows;
+      if (req.body.action === 'acceptDuplicate' || req.body.action === 'restoreDuplicate') {
+        if (!req.viewer.scenes.includes('parts')) throw fail(403, '仅配件需求负责人可核对重复组');
+        const detail = resolveDuplicates(db, req.body, visible);
+        logChange(req, req.body.action === 'acceptDuplicate' ? '配件重复标为正常' : '恢复配件疑似重复',
+          'V' + partsVersion() + ' · ' + detail);
+        return;
+      }
       const results = resolveRows(db, req.body, visible, accounts());
       changed(req, labels[req.body.action], results.map(r => [r.po,r.line,r.from,'→',r.to].filter(Boolean).join(' ')).join('、'));
     });

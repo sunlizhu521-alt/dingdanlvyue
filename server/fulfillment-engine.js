@@ -275,7 +275,7 @@ function deadlineTags(row, today, includeExpected) {
   return tags;
 }
 
-function partRows(parts, issue, today) {
+function partRows(parts, issue, today, manual, version) {
   const rows = [];
   // 备货 OA 可以多次申请相同物料。表内常无行号，物料编码也可能还没创建。
   const occurrences = new Map(), identical = new Map();
@@ -307,13 +307,9 @@ function partRows(parts, issue, today) {
     }
     if (part.isPartsOA) {
       const { sourceRow, sourceSheet, ...values } = part;
-      const signature = JSON.stringify(values);
-      const previous = identical.get(signature);
-      if (previous) {
-        if (!previous.duplicate) warn(previous, '疑似重复，已按原表保留');
-        previous.duplicate = row.duplicate = true;
-        warn(row, '疑似重复，已按原表保留');
-      } else identical.set(signature, row);
+      const signature = JSON.stringify(values, Object.keys(values).sort());
+      if (!identical.has(signature)) identical.set(signature, []);
+      identical.get(signature).push(row);
       if (!clean(row.code)) warn(row, '物料编码为空');
       if (!clean(row.sku)) warn(row, '系统 SKU 为空');
       if (!amount(row.qty) || row.qty === 0) warn(row, '备货数量缺失、无效或为零');
@@ -324,6 +320,18 @@ function partRows(parts, issue, today) {
     }
     if (status === '待核对') warn(row, byArrangement ? '无法识别是否安排，请核对原表' : '需求状态缺失、冲突或无法识别');
     rows.push(row);
+  }
+  // 同一版本只需核对一次。即使文件完全相同，新上传也必须重新提示。
+  for (const [signature, members] of identical) {
+    if (members.length < 2) continue;
+    const id = 'parts-duplicate:' + version + ':' + createHash('sha256').update(signature).digest('hex');
+    const accepted = version > 0 && manual.get(id)?.duplicateAccepted === true;
+    for (const row of members) {
+      row.duplicateGroup = id;
+      row.duplicateAccepted = accepted;
+      row.duplicate = !accepted;
+      if (!accepted) warn(row, '疑似重复，已按原表保留');
+    }
   }
   return rows;
 }
@@ -472,7 +480,7 @@ function assign(rows, users, electricId, manual, history, today) {
   }
 }
 
-export function buildFulfillment({ files = {}, users = [], electricId, overrides = [], history = [], today }) {
+export function buildFulfillment({ files = {}, users = [], electricId, overrides = [], history = [], today, partsVersion = 0 }) {
   const issues = [];
   const issue = (scene, source, record, message) => issues.push({ scene, source, po: record.po, code: record.code,
     doc: record.doc, line: record.line, qty: record.qty, department: record.department, projectId: record.projectId,
@@ -483,7 +491,7 @@ export function buildFulfillment({ files = {}, users = [], electricId, overrides
   const lookup = orderIndex(rows);
   deliveries(rows, files, lookup, today, issue);
   progress(rows, files, lookup, issue);
-  rows.push(...partRows(files.parts, issue, today));
+  rows.push(...partRows(files.parts, issue, today, manual, partsVersion));
   dimensions(rows, files);
   assign(rows, users, electricId, manual, history, today);
   // Orphan source records are kept out of order counts and only returned after scope checks.
@@ -557,7 +565,7 @@ export function viewFulfillment(all, viewer, today) {
   const allowed = scene => (personal || manager) && viewer.scenes.includes(scene);
   const rows = all.filter(row => allowed(row.scene) && (manager || viewer.id === row.ownerId)).map(row => {
     if (manager) return row;
-    const { assessedId, assessmentPending, sourceOwner, sourceOwnerId, conflict, manual, sourceProjectId, sourceProjectName, ...detail } = row;
+    const { assessedId, assessmentPending, sourceOwner, sourceOwnerId, conflict, manual, sourceProjectId, sourceProjectName, duplicateGroup, ...detail } = row;
     return detail;
   });
   const metrics = {};

@@ -130,6 +130,67 @@ async function fixture(t) {
   return {f,get,post,board,login,admin:await login('admin')};
 }
 
+test('配件疑似重复按版本分组核对和撤回，同一文件重新导入再提示，恢复旧版保留原确认',async t=>{
+  const {f,get,post,board,login,admin}=await fixture(t);
+  const manager=await login('manager'), lin=await login('lin');
+  const a=part.with(4,null), b=part.with(14,'是11.2').with(16,null);
+  const raw=await oaFile(a,b,a,b);
+  const upload=async ()=>{
+    const form=new FormData();
+    form.append('file',new Blob([raw]),'配件需求.xlsx');
+    const draft=await f.request('/fulfillment/files/parts/preview',{session:admin,method:'POST',form});
+    assert.equal(draft.status,200,draft.data?.error);
+    assert.equal(draft.data.impact.parts.duplicate,4);
+    const result=await post('files/parts/apply',admin,{token:draft.data.token});
+    assert.equal(result.status,200,result.data?.error);
+    return result.data.versionId;
+  };
+  const parts=async ()=>(await board(admin)).rows.filter(r=>r.isPartsOA);
+  const groups=rows=>rows.map(r=>r.duplicateGroup);
+  const business=rows=>rows.map(r=>[r.key,r.qty,r.status,r.reminderBatch,r.reminderTags]);
+  const versionId=await upload();
+  const original=await parts(), [first,second]=groups(original);
+  assert.ok(original.every(r=>r.duplicate && typeof r.duplicateGroup==='string' && r.duplicateGroup));
+  assert.notEqual(first,second);
+  assert.deepEqual(groups(original),[first,second,first,second]);
+  const accept={action:'acceptDuplicate',keys:[first,second],revision:(await board(admin)).revision};
+  assert.equal((await post('resolve',lin,accept)).status,403);
+  assert.equal((await post('resolve',manager,accept)).status,403);
+  for(const keys of [['forged'],[first,original[1].key]]) {
+    assert.equal((await post('resolve',admin,{...accept,keys})).status,409);
+  }
+  assert.ok((await parts()).every(r=>r.duplicate));
+  const grant={id:'demo-manager',enabled:true,role:'manager',scenes:['parts'],grants:{},revision:accept.revision};
+  assert.equal((await post('admin/accounts',admin,grant)).status,200);
+  assert.equal((await post('resolve',admin,accept)).status,409);
+  assert.equal((await post('resolve',manager,{...accept,revision:(await board(manager)).revision})).status,200);
+  await f.restart();
+  const marked=await parts();
+  assert.deepEqual(business(marked),business(original));
+  assert.deepEqual(groups(marked),groups(original));
+  assert.ok(marked.every(r=>r.duplicate===false && r.duplicateAccepted===true && !/疑似重复/.test(r.issue)));
+  assert.match(marked[0].issue,/物料编码/);
+  const {count,messages}=(await get('admin/parts-reminders',admin)).data;
+  assert.deepEqual([count,messages.length],[4,2]);
+  assert.equal((await get('export?scene=parts&duplicate=1',admin)).status,422);
+  const resolve=async action=>post('resolve',admin,{action,keys:[first],revision:(await board(admin)).revision});
+  assert.equal((await resolve('acceptDuplicate')).status,409);
+  assert.equal((await resolve('restoreDuplicate')).status,200);
+  assert.deepEqual((await parts()).map(r=>r.duplicate),[true,false,true,false]);
+  assert.equal((await resolve('acceptDuplicate')).status,200);
+  assert.notEqual(await upload(),versionId);
+  const changed=await parts();
+  assert.deepEqual(business(changed),business(original));
+  assert.ok(groups(changed).every(id=>id && !accept.keys.includes(id)));
+  assert.ok(changed.every(r=>r.duplicate && !r.duplicateAccepted && /疑似重复/.test(r.issue)));
+  assert.equal((await resolve('acceptDuplicate')).status,409);
+  const {current}=(await get('files/parts/history',admin)).data;
+  assert.equal((await post('files/parts/restore',admin,{versionId,revision:current.revision})).status,200);
+  const restored=await parts();
+  assert.deepEqual(groups(restored),groups(original));
+  assert.ok(restored.every(r=>r.duplicateAccepted && !r.duplicate));
+});
+
 test('履约入口独立授权，旧账号开通和撤销不改变原权限，专用账号无资金权限',async t=>{
   const {f,get,post,login,admin,board} = await fixture(t);
   const original=await f.login('admin',ADMIN_PASSWORD);

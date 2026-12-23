@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FILE_ACTIONS, PARTS_DETAIL_COLUMNS, PARTS_LIST_COLUMNS, partsListValue, ROLES, SCENES } from '../shared/fulfillment.js';
+import { FILE_ACTIONS, PARTS_DETAIL_COLUMNS, PARTS_LIST_COLUMNS, partsDuplicateGroups, partsListValue, ROLES, SCENES } from '../shared/fulfillment.js';
 import { matchesFilters, PARTS_FILTERS } from '../shared/fulfillment-filter.js';
 import { api, download, queryString, useResource } from '../../../src/api.js';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from '../../../src/components.jsx';
@@ -141,7 +141,7 @@ export default function Fulfillment({ user, onLogout, onPassword, loggingOut, se
           </header>
           {page === 'board' && <Board data={data} navigate={navigate}/>}
           {page === 'tasks' && <Tasks data={data} location={location}/>}
-          {isBusiness && <Business key={page} scene={page} data={data} navigate={navigate} batch={location.batch}/>}
+          {isBusiness && <Business key={page} scene={page} data={data} navigate={navigate} batch={location.batch} reload={reload}/>}
           {page === 'exceptions' && <Exceptions data={data} items={exceptions} reload={reload} loading={loading}/>}
           {page === 'admin' && <FulfillmentAdmin viewer={viewer} onChange={reload}/>}
           {page === 'reminders' && <PartsReminders revision={data.revision}/>}
@@ -482,11 +482,69 @@ function PartsOATable({ items, onSelect }) {
   </table></div>;
 }
 
-function Business({ scene, data, navigate, batch }) {
+function DuplicateReview({ rows, version, revision, onClose, onSaved }) {
+  const groups = useMemo(() => [...partsDuplicateGroups(rows).values()], [rows]);
+  const pending = groups.filter(g => g.row.duplicate).length;
+  const [accepted, setAccepted] = useState(!pending && groups.length > 0);
+  const [selected, setSelected] = useState(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const visible = groups.filter(g => g.row.duplicateAccepted === accepted);
+  const total = visible.reduce((n, g) => n + (selected.has(g.row.duplicateGroup) ? g.count : 0), 0);
+  const summary = selected.size + ' 组，合计 ' + total + ' 行';
+  function toggle(id, checked) {
+    const next = new Set(selected);
+    if (checked) next.add(id);
+    else next.delete(id);
+    setSelected(next);
+  }
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/fulfillment/resolve', { method: 'POST', body: {
+        action: accepted ? 'restoreDuplicate' : 'acceptDuplicate', keys: [...selected], revision,
+      } });
+      onSaved('V' + version + ' 已' + (accepted ? '恢复疑似重复提示' : '标为正常') + '（' + summary + '）。原始明细已保留。');
+    } catch (err) { setError(err); setBusy(false); }
+  }
+  return <Modal title="配件重复核对" wide onClose={() => !busy && onClose()}>
+    <div className="ff-tabs">
+      {['待核对', '已标正常'].map((label, i) => <button key={label} disabled={busy} aria-pressed={accepted === Boolean(i)}
+        onClick={() => { setAccepted(Boolean(i)); setSelected(new Set()); setError(null); }}>
+        {label}<span>{i ? groups.length - pending : pending} 组</span></button>)}
+    </div>
+    <Notice>核对范围为 V{version} 整张配件需求总表。标为正常只取消本版的重复提示，保留每行需求、数量和钉钉提醒。重新上传时会再次检查。</Notice>
+    {!visible.length ? <Empty title={accepted ? '本版暂无已标正常的重复组' : '本版没有待核对的重复组'}/> : <>
+      <div className="ff-table ff-duplicate-table"><table aria-label="配件重复组">
+        <thead><tr><th><label className="ff-parts-duplicates"><input type="checkbox" disabled={busy}
+          checked={selected.size === visible.length} onChange={e => setSelected(new Set(e.target.checked ? visible.map(g => g.row.duplicateGroup) : []))}/>全选</label></th>
+          <th>备货 OA / 需求部门</th><th>物料编码 / 系统 SKU</th><th>中文名称</th><th>希望发货时间</th><th>每行数量</th><th>行数</th></tr></thead>
+        <tbody>{visible.map(({row: r, count}) => <tr key={r.duplicateGroup}>
+          <td><input type="checkbox" aria-label={'选择 ' + r.po + ' ' + (r.code || r.sku || r.name)}
+            checked={selected.has(r.duplicateGroup)} disabled={busy} onChange={e => toggle(r.duplicateGroup, e.target.checked)}/></td>
+          <td>{r.po}<small>{r.department} · {r.warehouse}</small></td>
+          <td>{field(r.code)}<small>{r.sku}</small></td><td>{field(r.name)}</td><td>{field(r.due)}</td>
+          <td>{qty(r.qty, r.unit)}</td><td>{count} 行</td></tr>)}</tbody>
+      </table></div>
+      <ErrorNotice error={error}/>
+      <div className="modal-actions ff-duplicate-actions">
+        <span aria-live="polite">已选 {summary}</span>
+        <button disabled={busy} onClick={onClose}>取消</button>
+        <button className="primary" disabled={!selected.size || busy} onClick={save}>
+          {busy ? '正在保存…' : accepted ? '恢复为疑似重复' : '标为正常'}</button>
+      </div>
+    </>}
+  </Modal>;
+}
+
+function Business({ scene, data, navigate, batch, reload }) {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [ownerId, setOwnerId] = useState('');
   const [partFilters, setPartFilters] = useState(batch ? { reminderBatch: batch } : {});
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
   const [project, setProject] = useState(null);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -520,11 +578,13 @@ function Business({ scene, data, navigate, batch }) {
     <section className="ff-card">
       <div className="ff-section">
         <h2>{project ? projectText(project) : parts ? batches[partFilters.reminderBatch] || '配件需求明细' : '采购订单明细'} <small>{num(filtered.length)} 行</small></h2>
-        {oa && <label className="ff-parts-duplicates">
+        {oa && <div className="ff-duplicate-tools"><label className="ff-parts-duplicates">
           <input type="checkbox" checked={partFilters.duplicate === '1'}
             onChange={e => setPartFilters({ ...partFilters, duplicate: e.target.checked ? '1' : '' })}/>
           仅看疑似重复（{num(rows.filter(r => r.duplicate).length)} 行）
-        </label>}
+        </label>
+          {data.viewer.role !== 'staff' && <button className="ff-link" onClick={() => { setReviewNotice(''); setReviewing(true); }}>重复核对</button>}
+        </div>}
         {parts && data.viewer.role === 'admin' && <button className="ff-link" onClick={() => navigate('reminders')}>钉钉提醒</button>}
         <button className="ff-link" onClick={() => navigate('tasks', { scene })}>查看待办 <Icon name="arrow" size={16}/></button>
       </div>
@@ -537,6 +597,7 @@ function Business({ scene, data, navigate, batch }) {
         {data.viewer.grants.export && <button className="primary" disabled={!filtered.length || busy} onClick={exportRows}>
           <Icon name="download" size={16}/>{busy ? '正在导出' : '导出明细'}</button>}
       </div>
+      {reviewNotice && <Notice type="success">{reviewNotice}</Notice>}
       <ErrorNotice error={error}/>
       <Paginated rows={filtered}>{items => oa ? <PartsOATable items={items} onSelect={setSelected}/> : <div className="ff-table"><table aria-label={pages[scene] + '明细'}>
         <thead><tr>
@@ -566,6 +627,13 @@ function Business({ scene, data, navigate, batch }) {
           <td>{row.owner || '待分配'}</td><td>{qty(amount, row.unit)}</td><td>{field(note)}</td></tr>)}</tbody>
       </table></div>}</Paginated>
     </section>}
+    {oa && reviewing && data.viewer.role !== 'staff' && <DuplicateReview key={data.revision} rows={rows}
+      version={data.partsVersion} revision={data.revision} onClose={() => setReviewing(false)} onSaved={message => {
+        setReviewing(false);
+        setReviewNotice(message);
+        setPartFilters(old => ({ ...old, duplicate: '' }));
+        reload();
+      }}/>}
     {detail && <RowDetail row={detail} onClose={() => setSelected('')}/>}
   </div>;
 }
